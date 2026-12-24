@@ -2,7 +2,8 @@
 // Lauftage: 0 = Montag bis 6 = Sonntag. Reihenfolge: Lauf 1, Lauf 2, Lauf 3, langer Lauf.
 const LAUFTAGE = [1, 3, 4, 6];
 const SEITE = 'https://skilletx125.github.io/lauf-berlin/';
-const APP = 'webapp://' + SEITE; // öffnet beim Antippen die App vom Home-Bildschirm
+// Kurzbefehl, der beim Antippen die App öffnet. Scriptable kann sie nicht direkt öffnen.
+const KURZBEFEHL = 'Berlin';
 const RENNEN = '2027-09-26';
 
 const datum = (s) => { const [j, m, t] = s.split('-').map(Number); return new Date(j, m - 1, t, 12); };
@@ -65,7 +66,7 @@ async function baue() {
   zeile(t.unten, Font.boldSystemFont(16), '#FFFFFF');
   const morgen = new Date(heute); morgen.setDate(morgen.getDate() + 1); morgen.setHours(0, 1, 0, 0);
   w.refreshAfterDate = morgen;
-  w.url = APP;
+  if (KURZBEFEHL) w.url = 'shortcuts://run-shortcut?name=' + encodeURIComponent(KURZBEFEHL);
   return w;
 }
 
