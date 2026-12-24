@@ -1,0 +1,257 @@
+'use strict';
+const app = document.getElementById('app');
+const SPEICHER = 'marvin-berlin-1';
+const TAGE = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+const TAGELANG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
+const MONATE = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+
+/* ---------- Datum: alles als Text JJJJ-MM-TT, gerechnet wird mittags ---------- */
+const datum = (s) => { const [j, m, t] = s.split('-').map(Number); return new Date(j, m - 1, t, 12); };
+const text = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const plus = (s, n) => { const d = datum(s); d.setDate(d.getDate() + n); return text(d); };
+const abstand = (a, b) => Math.round((datum(b) - datum(a)) / 864e5);
+const wtag = (s) => (datum(s).getDay() + 6) % 7;
+const kurz = (s) => { const d = datum(s); return `${d.getDate()}.${d.getMonth() + 1}.`; };
+const lang = (s) => { const d = datum(s); return `${TAGELANG[wtag(s)]}, ${d.getDate()}. ${MONATE[d.getMonth()]}`; };
+const test = /[?&]heute=(\d{4}-\d{2}-\d{2})/.exec(location.search);
+const heute = () => (test ? test[1] : text(new Date()));
+
+/* ---------- Zahlen ---------- */
+const km = (v) => String(Math.round(v * 100) / 100).replace('.', ',');
+const zahl = (s) => parseFloat(String(s).trim().replace(',', '.'));
+const uhr = (sek) => { const h = Math.floor(sek / 3600), m = Math.floor(sek % 3600 / 60), s = Math.round(sek % 60); return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0'); };
+const tempo = (sek, k) => uhr(Math.round(sek / k));
+function sekunden(s) {
+  s = String(s).trim(); if (!s) return 0;
+  const t = s.split(/[:.,]/).map(Number);
+  if (t.some((x) => !Number.isFinite(x) || x < 0) || t.length > 3) return NaN;
+  if (t.length === 1) return t[0] * 60;
+  if (t.slice(1).some((x) => x > 59)) return NaN;
+  return t.length === 2 ? t[0] * 60 + t[1] : t[0] * 3600 + t[1] * 60 + t[2];
+}
+
+/* ---------- Gespeicherte Daten ---------- */
+const LEER = () => ({ v: 1, dabei: false, tage: [1, 3, 4, 6], ziel: 14399, laeufe: {}, extra: [], ausreden: [], unterwegs: null, phasenGesehen: 0, hinweisWeg: false });
+let D = LEER(), speichert = true;
+function pruefe(r) { // nimmt nur an, was die App selbst schreibt
+  const d = LEER(), tag = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s), n = (x, a, b) => typeof x === 'number' && x >= a && x <= b;
+  if (!r || typeof r !== 'object') return d;
+  d.dabei = !!r.dabei; d.hinweisWeg = !!r.hinweisWeg;
+  if (Array.isArray(r.tage) && r.tage.length === 4 && new Set(r.tage).size === 4 && r.tage.every((x) => Number.isInteger(x) && x >= 0 && x <= 6)) d.tage = r.tage.slice();
+  if (n(r.ziel, 7200, 28800)) d.ziel = r.ziel;
+  if (n(r.phasenGesehen, 0, 6)) d.phasenGesehen = r.phasenGesehen;
+  for (const [k, l] of Object.entries(r.laeufe || {})) {
+    if (!/^\d{1,2}-\d$/.test(k) || !l || typeof l !== 'object') continue;
+    const o = {};
+    if (l.status === 'fertig' && n(l.km, .1, 100) && tag(l.am)) { o.status = 'fertig'; o.km = l.km; o.sek = n(l.sek, 0, 86400) ? l.sek : 0; o.am = l.am; }
+    if (l.status === 'aus') o.status = 'aus';
+    if (tag(l.auf)) o.auf = l.auf;
+    if (n(l.statt, 1, 50)) o.statt = l.statt;
+    if (Object.keys(o).length) d.laeufe[k] = o;
+  }
+  if (Array.isArray(r.extra)) d.extra = r.extra.filter((l) => l && n(l.km, .1, 100) && tag(l.am)).map((l) => ({ km: l.km, sek: n(l.sek, 0, 86400) ? l.sek : 0, am: l.am }));
+  const namen = Object.fromEntries(Object.values(AUSREDEN).flat().map((a) => [a[0], a[1]]));
+  if (Array.isArray(r.ausreden)) d.ausreden = r.ausreden.filter((a) => a && namen[a.was] && tag(a.am)).map((a) => ({ was: a.was, am: a.am }));
+  if (r.unterwegs && /^\d{1,2}-\d$/.test(r.unterwegs.key) && tag(r.unterwegs.am)) d.unterwegs = { key: r.unterwegs.key, am: r.unterwegs.am };
+  return d;
+}
+try { D = pruefe(JSON.parse(localStorage.getItem(SPEICHER))); } catch (e) { D = LEER(); }
+function sichern() { try { localStorage.setItem(SPEICHER, JSON.stringify(D)); speichert = true; } catch (e) { speichert = false; } }
+
+/* ---------- Plan ---------- */
+const woche = (s) => Math.floor(abstand(START, s) / 7) + 1;
+const phaseVon = (w) => { const i = PHASEN.findIndex((p) => w <= p.bis); return w < 1 ? 1 : i < 0 ? 6 : i + 1; };
+function wochenlaeufe(w) {
+  const p = PLAN[w - 1]; if (!p) return [];
+  const mo = plus(START, (w - 1) * 7);
+  return p.map((k, i) => {
+    const lg = i === p.length - 1, key = w + '-' + i, e = D.laeufe[key] || {}, rennen = w === 39 && lg;
+    return { key, w, plan: k, km: e.statt || k, lang: lg, rennen, am: rennen ? RENNEN : e.auf || plus(mo, D.tage[lg ? 3 : i]), status: e.status || '', e, name: rennen ? 'Berlin-Marathon' : w === 22 && lg ? 'Testlauf Halbmarathon' : lg ? 'Langer Lauf' : 'Lockerer Lauf' };
+  }).sort((a, b) => (a.am < b.am ? -1 : a.am > b.am ? 1 : 0));
+}
+const alleLaeufe = () => PLAN.flatMap((_, i) => wochenlaeufe(i + 1));
+const finde = (key) => wochenlaeufe(+key.split('-')[0]).find((l) => l.key === key);
+const gelaufen = () => alleLaeufe().filter((l) => l.status === 'fertig').map((l) => ({ km: l.e.km, sek: l.e.sek, am: l.e.am })).concat(D.extra).sort((a, b) => (a.am < b.am ? -1 : a.am > b.am ? 1 : 0));
+function vorschlag(l) { // nie ein zu großer Sprung, nach Pausen sanft wieder einsteigen
+  const g = gelaufen(), h = heute(), bis = l.am > h ? l.am : h;
+  if (l.rennen || l.e.statt || !g.length) return { km: l.km, sanft: false };
+  const pause = abstand(g[g.length - 1].am, bis), letzte = g.filter((x) => abstand(x.am, bis) <= 28);
+  let k = Math.min(l.km, letzte.length ? Math.max(5, Math.floor(Math.max(...letzte.map((x) => x.km))) + 4) : 5);
+  if (pause >= 10) k = Math.min(k, Math.max(3, Math.round(l.km * .6)));
+  return { km: k, sanft: k < l.km };
+}
+function minuten(k) { // Schnitt der letzten Läufe, sonst 7:30
+  const g = gelaufen().filter((l) => l.sek).slice(-5), s = g.length ? g.reduce((a, l) => a + l.sek, 0) / g.reduce((a, l) => a + l.km, 0) : 450;
+  const m = Math.round(k * s / 60 / 5) * 5; return m < 90 ? m + ' Min.' : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')} Std.`;
+}
+
+/* ---------- Bausteine ---------- */
+const ic = (p, s = 22) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const I = {
+  haus: '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>', weg: '<path d="M5 20c0-6 14-4 14-10a4 4 0 0 0-8 0"/><circle cx="5" cy="20" r="1.3"/>',
+  du: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1-4 4-6 7.500-6s6.500 2 7.500 6"/>', zurueck: '<path d="M15 5l-7 7 7 7"/>', los: '<path d="M9 5l7 7-7 7"/>',
+  zeit: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.500 2"/>', blatt: '<path d="M5 19C4 9 10 4 20 4c0 10-5 16-15 15zM5 19l8-8"/>', ok: '<path d="M5 13l5 5 9-11"/>',
+  'Körper': '<path d="M3 12h4l3-7 4 14 3-7h4"/>', Kopf: '<path d="M9 20v-3H7a2 2 0 0 1-2-2v-2l-1.500-1L5 9a7 7 0 1 1 11.500 6V20"/>',
+  Wetter: '<path d="M7 15a4 4 0 1 1 .8-7.900A5.500 5.500 0 0 1 18 8.500a3.300 3.300 0 0 1 0 6.500zM8 18l-1 2.500M12.500 18l-1 2.500M17 18l-1 2.500"/>', Alltag: '<path d="M4 9h16v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM9 9V6a3 3 0 0 1 6 0v3"/>'
+};
+const bild = (n, kl = '') => `<div class="bild ${kl}">${BILD[n].replace('<svg ', '<svg preserveAspectRatio="xMidYMid slice" ')}</div>`;
+const zurueck = (ziel, arg = '') => `<button class="rund glas" data-a="zeig" data-v="${ziel}" data-w="${arg}" aria-label="Zurück">${ic(I.zurueck)}</button>`;
+const tabs = (an) => `<nav class="tabs glas" aria-label="Bereiche">${[['heute', 'Heute', 'haus'], ['weg', 'Weg', 'weg'], ['du', 'Du', 'du']].map(([z, t, i]) => `<button data-a="zeig" data-v="${z}" class="${z === an ? 'an' : ''}"${z === an ? ' aria-current="page"' : ''}>${ic(I[i], 21)}${t}</button>`).join('')}</nav>`;
+const wann = (s) => { const n = abstand(heute(), s); return n === 0 ? 'Heute' : n === 1 ? 'Morgen' : n > 1 && n < 7 ? TAGELANG[wtag(s)] : `${TAGE[wtag(s)]}, ${kurz(s)}`; };
+
+/* ---------- Bildschirme ---------- */
+const S = {};
+S.start = () => `<div class="voll">${bild('start', 'rise')}<div class="inhalt" style="color:#141416"><div class="k" style="right:22px;top:calc(var(--ob) + 24px);font-size:42px" lang="ja" aria-hidden="true">伯林</div>
+<h1 style="font-size:44px;letter-spacing:-1.6px;line-height:1.02;padding:6px 12px">Marvin läuft<br>Berlin.</h1>
+<div class="unten glas" style="border-radius:34px;padding:22px;color:#fff"><p style="font-size:17px;margin-bottom:18px">42,195 km am 26. September 2027. Bis dahin zählt jeder einzelne Lauf.</p><button class="btn" data-a="dabei">Los geht’s</button></div></div></div>`;
+
+S.heute = () => {
+  const h = heute(), w = woche(h), rest = abstand(h, RENNEN), alle = alleLaeufe();
+  const dran = alle.find((l) => l.am === h && !l.status), fertig = alle.find((l) => l.status === 'fertig' && l.e.am === h) || D.extra.find((l) => l.am === h);
+  const naechster = alle.find((l) => l.am > h && !l.status);
+  const offen = alle.filter((l) => l.am < h && !l.status && abstand(l.am, h) <= 14 && !l.rennen).pop();
+  const ph = phaseVon(w);
+  let karte;
+  if (rest < 0) {
+    const r = finde('39-2');
+    karte = `<div style="color:#D6D7DA;font-size:14px">Berlin-Marathon</div><h2>${r.status === 'fertig' ? 'Du hast es geschafft.' : 'Wie war Berlin?'}</h2><p style="margin:12px 0 16px">${r.status === 'fertig' ? `${km(r.e.km)} km${r.e.sek ? ' in ' + uhr(r.e.sek) : ''}. Das nimmt dir keiner mehr.` : 'Trag deinen Marathon ein.'}</p>${r.status === 'fertig' ? '' : `<button class="btn" data-a="zeig" data-v="eintragen" data-w="39-2">Marathon eintragen</button>`}`;
+  } else if (dran) {
+    const v = vorschlag(dran), unterwegs = D.unterwegs && D.unterwegs.key === dran.key;
+    karte = `<div style="color:#D6D7DA;font-size:14px">${dran.rennen ? 'Heute ist Berlin' : `Tagesquest, Phase ${ph}`}</div><h2>${dran.name}</h2><div class="fakt"><div>${ic(I.weg, 19)}<b>${km(v.km)} km</b><small>Strecke</small></div><div>${ic(I.zeit, 19)}<b>${dran.rennen ? uhr(D.ziel) : minuten(v.km)}</b><small>${dran.rennen ? 'Ziel' : 'ungefähr'}</small></div><div>${ic(I.blatt, 19)}<b>${dran.rennen ? 'Dein Tag' : 'Leicht'}</b><small>${dran.rennen ? 'genieß ihn' : 'Tempo'}</small></div></div>${v.sanft ? `<p style="margin:-4px 0 14px;font-size:15px;color:#E2E3E6">Kürzer als im Plan (${km(dran.km)} km), damit der Sprung nicht zu groß wird.</p>` : ''}<button class="btn" data-a="${unterwegs ? 'zeig' : 'loslaufen'}" data-v="${unterwegs ? 'eintragen' : dran.key}" data-w="${dran.key}">${unterwegs ? 'Ich bin zurück' : 'Loslaufen'}</button>`;
+  } else {
+    const f = fertig && (fertig.e || fertig);
+    karte = `<div style="color:#D6D7DA;font-size:14px">${f ? 'Tagesquest geschafft' : 'Heute frei'}</div><h2>${f ? `${km(f.km)} km gelaufen` : 'Beine hoch.'}</h2><p style="margin:10px 0 16px;color:#E2E3E6">${naechster ? `Nächster Lauf: ${wann(naechster.am)}, ${km(vorschlag(naechster).km)} km` : 'Kein weiterer Lauf geplant.'}</p><button class="btn" style="background:#3A3C42" data-a="zeig" data-v="eintragen" data-w="extra">Extra-Lauf eintragen</button>`;
+  }
+  const ww = Math.min(39, Math.max(1, w)), mo = plus(START, (ww - 1) * 7), wl = wochenlaeufe(ww);
+  const tage = TAGE.map((t, i) => {
+    const s = plus(mo, i), l = wl.find((x) => x.am === s), kl = [s === h ? 'h' : '', l ? (l.status === 'fertig' ? 'd' : l.status === 'aus' ? 'x' : 'p') : ''].join(' ');
+    return l ? `<button class="${kl}" data-a="zeig" data-v="lauf" data-w="${l.key}" aria-label="${TAGELANG[i]}, ${km(l.km)} km${l.status === 'fertig' ? ', geschafft' : l.status === 'aus' ? ', ausgefallen' : ''}">${t}<span>${l.status === 'fertig' ? ic(I.ok, 18) : Math.round(l.km)}</span></button>` : `<div class="${kl}">${t}<span><i></i></span></div>`;
+  }).join('');
+  const hinweis = !D.hinweisWeg && !test && !(navigator.standalone || matchMedia('(display-mode: standalone)').matches) && /iPhone|iPad/.test(navigator.userAgent);
+  return `<div class="seite"><div class="kopf" style="display:flex;justify-content:space-between;align-items:center;padding-right:2px"><div><h1 style="font-size:28px">${rest === 0 ? 'Dein Tag, Marvin!' : rest < 0 ? 'Hey Marvin' : 'Bereit, Marvin?'}</h1><div class="soft" style="font-size:15px;margin-top:4px">${lang(h)}</div></div>${rest > 0 ? `<div class="pan" style="height:50px;border-radius:25px;padding:0 18px;display:flex;align-items:center;gap:7px;font-size:14px;color:#D6D7DA;flex:none"><b style="font-size:20px;color:#fff">${rest}</b>${rest === 1 ? 'Tag' : 'Tage'}</div>` : ''}</div>
+${hinweis ? `<div class="hin pan"><b>Als App speichern</b><p style="font-size:15px;color:#E2E3E6;margin-top:4px">Tippe in Safari auf Teilen und dann auf „Zum Home-Bildschirm“. Trag deine Läufe erst danach ein.</p><button class="btn2" data-a="hinweisweg">Verstanden</button></div>` : ''}
+${speichert ? '' : '<div class="hin pan"><b>Deine Läufe werden gerade nicht gespeichert.</b><p style="font-size:15px;margin-top:4px">Öffne die App nicht im privaten Modus.</p></div>'}
+<section class="held">${bild('heute' + ph)}<div class="glas">${karte}</div></section>
+${dran && !dran.rennen && rest >= 0 ? `<button class="btn2" data-a="zeig" data-v="ausreden" data-w="${dran.key}">Heute passt es nicht</button>` : ''}
+${offen && rest > 0 ? `<div class="hin pan"><b>${wann(offen.am)}: ${km(offen.km)} km</b><p style="font-size:15px;color:#E2E3E6;margin-top:3px">Bist du gelaufen? Nachholen musst du nichts.</p><div class="zwei"><button class="kl" data-a="zeig" data-v="eintragen" data-w="${offen.key}">Ja, eintragen</button><button class="kl" data-a="aus" data-v="${offen.key}">Nein, abhaken</button></div></div>` : ''}
+${rest < 0 ? '' : `<div class="woche" ${dran ? '' : 'style="margin-top:20px"'}>${tage}</div>`}</div>${tabs('heute')}`;
+};
+
+S.lauf = (key) => {
+  const l = finde(key), h = heute(), mo = plus(START, (l.w - 1) * 7), belegt = wochenlaeufe(l.w).filter((x) => x.key !== key).map((x) => x.am);
+  const frei = [0, 1, 2, 3, 4, 5, 6].map((i) => plus(mo, i)).filter((s) => s >= h && s !== l.am && !belegt.includes(s));
+  return `<div class="seite">${zurueck('heute')}<div class="kopf" style="padding:0 6px"><h1 style="margin-top:22px">${l.name}</h1><p class="soft" style="margin-top:6px">${lang(l.am)}</p>
+<div class="drei" style="margin:22px 0"><div class="pan"><b>${km(l.status === 'fertig' ? l.e.km : l.km)} km</b>${l.status === 'fertig' ? 'gelaufen' : 'geplant'}</div><div class="pan"><b>${l.e.sek ? uhr(l.e.sek) : minuten(l.km)}</b>${l.e.sek ? 'Zeit' : 'ungefähr'}</div><div class="pan"><b>${l.e.sek ? tempo(l.e.sek, l.e.km) : 'Leicht'}</b>${l.e.sek ? 'pro km' : 'Tempo'}</div></div>
+${l.am <= h || l.status === 'fertig' ? `<button class="btn" data-a="zeig" data-v="eintragen" data-w="${key}">${l.status === 'fertig' ? 'Lauf ändern' : 'Lauf eintragen'}</button>` : ''}
+${l.status ? `<button class="btn2" data-a="offen" data-v="${key}">${l.status === 'fertig' ? 'Eintrag löschen' : 'Doch wieder einplanen'}</button>` : ''}
+${!l.status && !l.rennen && frei.length ? `<h2 style="margin:28px 0 10px">Verschieben auf</h2><div class="zwei">${frei.map((s) => `<button class="kl" data-a="schieb" data-v="${key}" data-w="${s}">${wann(s)}</button>`).join('')}</div>` : ''}</div></div>${tabs('heute')}`;
+};
+
+S.los = (key) => { const l = finde(key), v = vorschlag(l); return `<div class="voll">${bild('los')}<div class="inhalt" style="color:#141416">${zurueck('heute')}<div class="k" style="right:18px;top:36%;font-size:54px" lang="ja" aria-hidden="true">走れ</div><h1 style="font-size:40px;letter-spacing:-1.3px;padding:18px 8px 0">${km(v.km)} km.<br>Los, Marvin!</h1><p style="padding:10px 8px;font-size:17px;font-weight:500">Starte den Lauf auf deiner Watch.</p><div class="unten glas" style="border-radius:34px;padding:14px 14px 6px;color:#fff"><button class="btn" data-a="zeig" data-v="eintragen" data-w="${key}">Ich bin zurück</button><button class="btn2" data-a="zeig" data-v="heute">Später eintragen</button></div></div></div>`; };
+
+S.eintragen = (key) => {
+  const ex = key === 'extra', l = ex ? null : finde(key), h = heute(), k = ex ? '' : km(l.status === 'fertig' ? l.e.km : l.am === h ? vorschlag(l).km : l.km);
+  const am = ex ? h : l.status === 'fertig' ? l.e.am : l.am < h ? l.am : h;
+  return `<div class="seite">${zurueck('heute')}<form id="form" data-key="${key}" class="kopf" style="padding:0 6px" novalidate><h1 style="margin-top:22px">${ex ? 'Extra-Lauf eintragen' : 'Wie lief es?'}</h1><p class="soft" style="margin-top:6px">Die Werte stehen auf deiner Watch oder in Strava.</p>
+<label for="fkm">Kilometer</label><input id="fkm" inputmode="decimal" autocomplete="off" value="${k}" placeholder="4,0"><label for="fzeit">Zeit, wenn du magst</label><input id="fzeit" inputmode="text" autocomplete="off" value="${l && l.e.sek ? uhr(l.e.sek) : ''}" placeholder="30:01"><label for="fam">Tag</label><input id="fam" type="date" value="${am}" max="${h}">
+<p class="fehl" id="fehl" role="alert"></p><button class="btn" type="submit" style="margin-top:6px">Speichern</button></form></div>`;
+};
+
+S.geschafft = (arg) => {
+  const l = JSON.parse(arg), n = alleLaeufe().find((x) => x.am > heute() && !x.status), g = gelaufen(), best = g.length > 1 && g.every((x) => x.km <= l.km) && g.filter((x) => x.km === l.km).length === 1;
+  return `<div style="position:relative;aspect-ratio:390/500;max-height:62vh;width:100%;overflow:hidden">${bild('manga')}<div class="k pop" style="right:12px;top:calc(var(--ob) + 14px);font-size:26px;color:#141416" lang="ja" aria-hidden="true">やった</div><h1 class="pop" style="position:absolute;left:20px;top:calc(var(--ob) + 40px);width:62%"><span class="titel">${km(l.km)} km<br>geschafft!</span></h1></div>
+<div style="padding:16px 14px calc(var(--un) + 18px)"><div class="drei" style="padding:0 8px"><div class="pan"><b>${km(l.km)} km</b>Strecke</div><div class="pan"><b>${l.sek ? tempo(l.sek, l.km) : '–'}</b>pro km</div><div class="pan"><b>${l.sek ? uhr(l.sek) : '–'}</b>Zeit</div></div>
+<p style="padding:18px 12px;color:#E2E3E6">${best ? 'Dein längster Lauf in dieser App. Stark!' : SPRUECHE[(g.length - 1 + SPRUECHE.length) % SPRUECHE.length]}</p>
+<div class="pan" style="border-radius:34px;padding:14px">${n ? `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 10px 14px"><div><div class="soft" style="font-size:14px">Nächster Lauf, ${wann(n.am)}</div><h2 style="margin-top:3px">${n.name}</h2></div><b style="font-size:22px;white-space:nowrap">${km(n.km)} km</b></div>` : ''}<button class="btn" data-a="zeig" data-v="heute">Weiter</button></div></div>`;
+};
+
+let kat = 'Körper';
+S.ausreden = (key) => `<div class="seite" style="padding-bottom:40px">${zurueck('heute')}<div style="padding:0 6px"><h1 style="margin-top:22px">Was hält dich heute auf?</h1><p class="soft" style="margin-top:8px">Ein guter Grund ist völlig okay.</p><div class="kat">${Object.keys(AUSREDEN).map((k) => `<button data-a="kat" data-v="${k}" data-w="${key}" class="${k === kat ? 'an' : ''}" aria-pressed="${k === kat}">${ic(I[k], 25)}${k}</button>`).join('')}</div><div class="liste" style="margin-top:14px">${AUSREDEN[kat].map((a) => `<button data-a="ausrede" data-v="${a[0]}" data-w="${key}">${a[0]}${ic(I.los, 20)}</button>`).join('')}</div></div></div>`;
+
+S.urteil = (arg) => {
+  const [was, key] = arg.split('|'), a = Object.values(AUSREDEN).flat().find((x) => x[0] === was), st = a[1], ruhig = st === 'S' || st === 'A', l = finde(key), w = wochenlaeufe(l.w), mo = plus(START, (l.w - 1) * 7);
+  const ziel = [1, 2, 3, 4, 5, 6].map((i) => plus(l.am, i)).find((s) => s > heute() && s <= plus(mo, 6) && !w.some((x) => x.am === s));
+  const schieb = ziel ? [`Auf ${wann(ziel).replace('Morgen', 'morgen')} verschieben`, 'schieb', key, ziel] : null, weg = ['Lauf streichen', 'aus', key, ''], trotz = ['Trotzdem ausfallen lassen', 'aus', key, ''], geh = (t) => [t, 'loslaufen', key, ''];
+  const [x, y] = { S: [weg, geh('Doch laufen')], A: schieb ? [schieb, weg] : [weg, geh('Doch laufen')], B: [l.km > 3 ? ['3 km laufen', 'kurz', key, ''] : geh('Ganz langsam laufen'), schieb || weg], C: [geh('Zehn Minuten laufen'), trotz], D: [geh('Schuhe an'), trotz] }[st];
+  return `<div class="voll">${bild(ruhig ? 'ruhe' : 'los')}<div class="inhalt" style="color:${ruhig ? '#fff' : '#141416'}">${zurueck('ausreden', key)}<div class="k" style="${ruhig ? 'right:26px;top:56%;font-size:66px;color:#C9503D' : 'right:18px;top:36%;font-size:54px'}" lang="ja" aria-hidden="true">${ruhig ? '休' : '走れ'}</div><h1 style="font-size:36px;letter-spacing:-1.1px;padding:16px 8px 0">${a[2]}</h1><p style="padding:10px 8px;font-size:17px;font-weight:500">${a[3]}</p>
+<div class="unten glas" style="border-radius:34px;padding:14px 14px 6px;color:#fff"><button class="btn" data-a="${x[1]}" data-v="${x[2]}" data-w="${x[3]}">${x[0]}</button><div style="display:flex;align-items:center;gap:8px;padding:0 6px"><button class="btn2" style="justify-content:flex-start;flex:1" data-a="${y[1]}" data-v="${y[2]}" data-w="${y[3]}">${y[0]}</button><button style="width:44px;height:52px;display:flex;align-items:center;justify-content:center" data-a="zeig" data-v="tierlist" data-w="${arg}" aria-label="Stufe ${st}, Tierlist ansehen"><span class="stufe" style="background:${STUFEN[st][0]}">${st}</span></button></div></div></div></div>`;
+};
+
+S.tierlist = (arg) => `<div class="seite" style="padding-bottom:40px">${arg ? zurueck('urteil', arg) : zurueck('du')}<div style="padding:0 6px"><h1 style="margin:22px 0">Ausreden-Tierlist</h1>${Object.entries(STUFEN).map(([k, [f, t]]) => `<div style="display:grid;grid-template-columns:44px 1fr;gap:16px;padding:16px 0;border-top:1px solid var(--line)"><div class="stufe" style="background:${f};width:44px;height:44px;border-radius:16px;font-size:23px">${k}</div><div><h2 style="font-size:17px">${t}</h2><p style="margin-top:4px;font-size:15px;color:#D0D1D5">${Object.values(AUSREDEN).flat().filter((a) => a[1] === k).map((a) => a[0]).join(', ')}</p></div></div>`).join('')}</div></div>`;
+
+S.weg = () => { const w = woche(heute()), jetzt = phaseVon(w); return `<div class="seite"><div class="kopf"><h1>Dein Weg nach Berlin</h1><p class="soft" style="margin:6px 0 18px;font-size:15px">Die Kilometer sind dein längster Lauf der Phase.</p></div>${PHASEN.map((p, i) => { const n = i + 1, vorbei = w > p.bis; return `<button class="zeile ${n === 4 || n === 5 ? 'dkl' : ''}" data-a="zeig" data-v="phase" data-w="${n}">${bild('zeile' + n)}<div><small>Phase ${n}, ${vorbei ? 'geschafft' : p.zeit}</small><h2>${p.name}</h2>${n === jetzt ? '<b class="hier">Du bist hier</b>' : `<b>${km(p.km)} km</b>`}</div></button>`; }).join('')}</div>${tabs('weg')}`; };
+
+S.phase = (arg) => {
+  const n = +arg, p = PHASEN[n - 1], w = woche(heute()), ww = Math.min(p.bis, Math.max(p.von, w)), h = heute(), lo = Math.min(...PLAN.slice(p.von - 1, p.bis).map((x) => x.length)), hi = Math.max(...PLAN.slice(p.von - 1, p.bis).map((x) => x.length));
+  const arda = { 1: 'Arda lief 2025 rund 70 km am Tag durch Japan. Dein ganzer Januar ist kürzer als einer seiner Tage.', 5: 'Arda war 2026 über fünf Tage am Stück unterwegs. Du bist heute Abend wieder auf dem Sofa.' }[n];
+  return `<div style="position:relative;aspect-ratio:390/420;border-radius:0 0 40px 40px;overflow:hidden">${bild('phase' + n)}<div style="position:absolute;left:18px;top:calc(var(--ob) + 22px)">${zurueck('weg')}</div></div><div style="padding:22px 20px calc(var(--un) + 118px)"><div class="soft" style="font-size:15px">Phase ${n}</div><h1>${p.name}</h1><p style="margin:8px 0 18px;color:#E2E3E6">${p.text}</p><div class="drei" style="margin-bottom:20px"><div class="pan"><b>${km(p.km)} km</b>längster Lauf</div><div class="pan"><b>${lo === hi ? lo : lo + '–' + hi}</b>Läufe je Woche</div><div class="pan"><b>${kurz(plus(START, p.bis * 7 - 1))}</b>Ende der Phase</div></div><h2 style="margin-bottom:12px">Woche ab ${kurz(plus(START, (ww - 1) * 7))}</h2>${wochenlaeufe(ww).map((l) => `<button class="lauf ${l.status === 'fertig' ? 'ok' : l.am === h ? 'an' : ''}" data-a="zeig" data-v="lauf" data-w="${l.key}"><span>${l.status === 'fertig' ? ic(I.ok, 20) : TAGE[wtag(l.am)]}</span><span><b>${l.name}</b><small>${l.status === 'aus' ? 'Ausgefallen' : wann(l.am)}</small></span><b>${km(l.status === 'fertig' ? l.e.km : l.km)} km</b></button>`).join('')}${arda ? `<p style="border-top:1px solid var(--line);margin-top:6px;padding-top:16px;font-size:15px;color:#D6D7DA">${arda}</p>` : ''}</div>${tabs('weg')}`;
+};
+
+S.aufstieg = (arg) => { const n = +arg, p = PHASEN[n - 1], l = alleLaeufe().filter((x) => x.w >= p.von && x.w <= p.bis && x.status === 'fertig'); return `<div class="voll">${bild('auf' + n, 'rise')}<div class="inhalt"><div class="k pop" style="left:20px;top:calc(var(--ob) + 40px);font-size:50px;color:#F4F2EF" lang="ja" aria-hidden="true">覚醒</div><div class="unten glas pop" style="border-radius:34px;padding:24px 22px 22px"><div style="font-size:15px;color:#D6D7DA">Phase ${n} abgeschlossen</div><h1 style="font-size:34px;margin-top:4px">Neue Stärke freigeschaltet</h1><div style="display:grid;grid-template-columns:1fr auto;row-gap:10px;margin:18px 0"><span class="soft">Läufe</span><b>${l.length}</b><span class="soft">Längster Lauf</span><b>${km(Math.max(...l.map((x) => x.e.km)))} km</b><span class="soft">Als Nächstes</span><b>Phase ${n + 1}, ${PHASEN[n].name}</b></div><button class="btn" data-a="aufgestiegen" data-v="${n}">Phase ${n + 1} öffnen</button></div></div></div>`; };
+
+S.du = () => {
+  const g = gelaufen(), l5 = g.slice(-5), max = Math.max(4, ...l5.map((l) => l.km)), h = heute(), ges = g.reduce((a, l) => a + l.km, 0);
+  const pause = g.length && abstand(g[g.length - 1].am, h) >= 10, m = h.slice(0, 7), au = D.ausreden.filter((a) => a.am.startsWith(m)), gut = au.filter((a) => 'SA'.includes(Object.values(AUSREDEN).flat().find((x) => x[0] === a.was)[1])).length;
+  return `<div class="seite"><div class="kopf"><h1>Du gegen dich</h1></div><button data-a="zeig" data-v="ziel" style="position:relative;display:block;width:100%;height:210px;margin-top:18px;border-radius:34px;overflow:hidden" aria-label="Ziel ändern">${bild('ziel')}<span style="position:absolute;left:22px;top:22px;font-weight:600;font-size:15px">Dein Ziel in Berlin<b style="display:block;font-size:44px;line-height:1.15;letter-spacing:-1.6px;font-weight:800">${uhr(D.ziel)}</b>${tempo(D.ziel, 42.195)} pro km</span></button>
+<div class="pan" style="margin-top:12px;padding:20px"><h2>Deine letzten Läufe in km</h2>${l5.length ? `<div class="balken" style="${l5.length < 5 ? `grid-template-columns:repeat(${l5.length},56px)` : ''}">${l5.map((l) => `<div><b>${km(l.km)}</b><i style="height:${Math.round(l.km / max * 100)}px"></i>${kurz(l.am)}</div>`).join('')}</div><p style="margin-top:14px;font-size:15px;color:#D6D7DA">${pause ? 'Kleine Pause? Kein Drama. Arda brauchte 123 statt 96 Stunden und kam trotzdem an.' : `Zusammen schon ${km(ges)} km.`}</p>` : '<p style="margin-top:8px;color:#D6D7DA">Hier wächst dein erster Balken, sobald du einen Lauf einträgst.</p>'}</div>
+<div class="pan menu" style="margin-top:12px;overflow:hidden">${[['plan', 'Trainingsplan', '39 Wochen bis Berlin'], ['tage', 'Lauftage', D.tage.slice().sort().map((t) => TAGE[t]).join(', ')], ['tierlist', 'Ausreden', au.length ? `${au.length} diesen Monat, ${gut === 1 ? 'eine davon' : gut + ' davon'} gut` : 'Diesen Monat noch keine'], ['sichern', 'Sicherung', 'Läufe sichern oder zurückholen']].map(([z, t, s]) => `<button data-a="zeig" data-v="${z}"><span><b>${t}</b><small>${s}</small></span>${ic(I.los, 20)}</button>`).join('')}</div></div>${tabs('du')}`;
+};
+
+S.ziel = () => `<div class="seite">${zurueck('du')}<form id="zielform" style="padding:0 6px" novalidate><h1 style="margin-top:22px">Dein Ziel</h1><p class="soft" style="margin-top:6px">Nach dem Testlauf Ende Mai weißt du besser, was realistisch ist. Ankommen ist auch ein Ziel.</p><label for="fziel">Zeit in Stunden, Minuten, Sekunden</label><input id="fziel" autocomplete="off" value="${uhr(D.ziel)}"><p class="fehl" id="fehl" role="alert"></p><button class="btn">Speichern</button></form></div>`;
+
+S.tage = () => `<div class="seite">${zurueck('du')}<form id="tageform" style="padding:0 6px" novalidate><h1 style="margin-top:22px">Deine Lauftage</h1><p class="soft" style="margin-top:6px">Lauf 2 startet am 18. Januar, Lauf 3 Ende März.</p>${['Lauf 1', 'Lauf 2', 'Lauf 3', 'Langer Lauf'].map((n, i) => `<label for="t${i}">${n}</label><select id="t${i}">${TAGELANG.map((t, j) => `<option value="${j}"${D.tage[i] === j ? ' selected' : ''}>${t}</option>`).join('')}</select>`).join('')}<p class="fehl" id="fehl" role="alert"></p><button class="btn">Speichern</button></form></div>`;
+
+S.plan = () => { const jetzt = woche(heute()); return `<div class="seite" style="padding-bottom:40px">${zurueck('du')}<div style="padding:0 6px"><h1 style="margin-top:22px">Trainingsplan</h1><p class="soft" style="margin-top:8px;font-size:15px">Läufe pro Woche in km. Der rote ist der lange Lauf. Ein Vorschlag, kein Muss: Bei Schmerzen geht Pause vor.</p>${PHASEN.map((p, i) => `<h2 style="margin:26px 0 10px">Phase ${i + 1}: ${p.name}</h2>${PLAN.slice(p.von - 1, p.bis).map((x, j) => { const w = p.von + j; return `<div class="pw"${w === jetzt ? ' id="jetzt"' : ''}><span class="soft">${kurz(plus(START, (w - 1) * 7))}</span><span style="font-weight:600">${x.map((k, q) => { const t = (D.laeufe[w + '-' + q] || {}).status === 'fertig' ? `<s>${km(k)}</s>` : km(k); return q === x.length - 1 ? `<em>${t}</em>` : t; }).join(' + ')}</span><span style="font-size:14px;${w === jetzt || w === 22 || w === 39 ? 'color:var(--rot2);font-weight:700' : 'color:var(--soft)'}">${w === jetzt ? 'Diese Woche' : w === 39 ? 'Marathon' : w === 22 ? 'Testlauf' : ERHOLUNG.includes(w) ? 'Erholung' : Math.round(x.reduce((a, b) => a + b, 0)) + ' km'}</span></div>`; }).join('')}`).join('')}</div></div>`; };
+
+S.sichern = (arg) => `<div class="seite">${zurueck('du')}<div style="padding:0 6px"><h1 style="margin-top:22px">Sicherung</h1><p style="margin:8px 0 20px;color:#E2E3E6">Deine Läufe liegen nur auf diesem iPhone. Speichere ab und zu eine Datei, zum Beispiel in iCloud.</p><button class="btn" data-a="export">Sicherung speichern</button><label class="btn2" for="datei" style="margin-top:4px;cursor:pointer">Sicherung zurückholen</label><input id="datei" type="file" accept=".json,application/json" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none"><p class="fehl" id="fehl" role="status">${arg || ''}</p></div></div>`;
+
+/* ---------- Steuerung ---------- */
+let sicht = 'heute', wert = '';
+function zeig(n, a = '') {
+  if (!D.dabei) n = 'start';
+  if (n === 'heute') { const fertig = PHASEN.findIndex((p) => woche(heute()) <= p.bis), bis = fertig < 0 ? 5 : fertig; for (let i = D.phasenGesehen + 1; i <= bis; i++) { if (alleLaeufe().some((l) => l.w >= PHASEN[i - 1].von && l.w <= PHASEN[i - 1].bis && l.status === 'fertig')) { n = 'aufstieg'; a = String(i); break; } } }
+  sicht = n; wert = a; app.innerHTML = S[n](a); scrollTo(0, 0);
+  if (n === 'plan') { const j = document.getElementById('jetzt'); if (j) j.scrollIntoView({ block: 'center' }); }
+}
+const setz = (key, o) => { D.laeufe[key] = o; if (!Object.keys(o).length) delete D.laeufe[key]; if (D.unterwegs && D.unterwegs.key === key && o.status) D.unterwegs = null; sichern(); };
+const T = {
+  zeig: (v, w) => zeig(v, w),
+  dabei: () => { D.dabei = true; sichern(); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); zeig('heute'); },
+  hinweisweg: () => { D.hinweisWeg = true; sichern(); zeig('heute'); },
+  loslaufen: (k) => { D.unterwegs = { key: k, am: heute() }; sichern(); zeig('los', k); },
+  kurz: (k) => { setz(k, { ...D.laeufe[k], statt: 3 }); T.loslaufen(k); },
+  schieb: (k, s) => { setz(k, { ...D.laeufe[k], auf: s }); zeig('heute'); },
+  aus: (k) => { const e = { ...D.laeufe[k] }; delete e.km; delete e.sek; delete e.am; e.status = 'aus'; setz(k, e); zeig('heute'); },
+  offen: (k) => { const e = D.laeufe[k] || {}; setz(k, e.auf ? { auf: e.auf } : {}); zeig('lauf', k); },
+  kat: (v, w) => { kat = v; zeig('ausreden', w); },
+  ausrede: (v, w) => { const h = heute(); if (!D.ausreden.some((a) => a.was === v && a.am === h)) { D.ausreden.push({ was: v, am: h }); sichern(); } zeig('urteil', v + '|' + w); },
+  aufgestiegen: (n) => { D.phasenGesehen = +n; sichern(); zeig('phase', String(+n + 1)); },
+  export: async () => {
+    const name = `lauf-sicherung-${heute()}.json`, inhalt = JSON.stringify(D), datei = new File([inhalt], name, { type: 'application/json' });
+    try { if (navigator.canShare && navigator.canShare({ files: [datei] })) { await navigator.share({ files: [datei] }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+    const u = URL.createObjectURL(datei), a = document.createElement('a'); a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 5e3);
+  }
+};
+app.addEventListener('click', (e) => { const b = e.target.closest('[data-a]'); if (b) T[b.dataset.a](b.dataset.v, b.dataset.w); });
+app.addEventListener('submit', (e) => {
+  e.preventDefault(); const f = e.target, $ = (i) => document.getElementById(i), fehl = (t, i) => { $('fehl').textContent = t; if (i) $(i).focus(); };
+  if (f.id === 'form') {
+    const k = zahl($('fkm').value), s = sekunden($('fzeit').value), am = $('fam').value, key = f.dataset.key;
+    if (!(k >= .1 && k <= 100)) return fehl('Trag die Kilometer ein, zum Beispiel 4,0.', 'fkm');
+    if (!Number.isFinite(s) || s > 86400) return fehl('Schreib die Zeit so: 30:01 oder 1:05:20.', 'fzeit');
+    if (s && (s / k < 120 || s / k > 1500)) return fehl('Zeit und Kilometer passen nicht zusammen. Schau noch mal nach.', 'fzeit');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(am) || am > heute()) return fehl('Wähl einen Tag, der nicht in der Zukunft liegt.', 'fam');
+    if (key === 'extra') { D.extra.push({ km: k, sek: s, am }); sichern(); } else setz(key, { ...D.laeufe[key], status: 'fertig', km: k, sek: s, am });
+    zeig('geschafft', JSON.stringify({ km: k, sek: s }));
+  }
+  if (f.id === 'zielform') { const t = $('fziel').value.trim(), s = t.split(':').length === 2 ? sekunden(t + ':00') : sekunden(t); if (!(s >= 7200 && s <= 28800)) return fehl('Schreib die Zeit so: 3:59:59.', 'fziel'); D.ziel = s; sichern(); zeig('du'); }
+  if (f.id === 'tageform') { const t = [0, 1, 2, 3].map((i) => +$('t' + i).value); if (new Set(t).size < 4) return fehl('Jeder Lauf braucht einen eigenen Tag.'); D.tage = t; sichern(); zeig('du'); }
+});
+app.addEventListener('change', (e) => {
+  if (e.target.id !== 'datei' || !e.target.files[0]) return;
+  e.target.files[0].text().then((t) => { const r = JSON.parse(t); if (!r || r.v !== 1 || !r.laeufe) throw 0; D = pruefe(r); D.dabei = true; sichern(); zeig('sichern', 'Deine Läufe sind wieder da.'); }).catch(() => { document.getElementById('fehl').textContent = 'Das ist keine Sicherung dieser App.'; });
+});
+let tagJetzt = heute();
+document.addEventListener('visibilitychange', () => { if (!document.hidden && heute() !== tagJetzt) { tagJetzt = heute(); if (sicht === 'heute' || sicht === 'weg' || sicht === 'du') zeig(sicht); } });
+if ('serviceWorker' in navigator && /\.github\.io$|^localhost$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
+zeig('heute');
