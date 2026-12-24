@@ -31,7 +31,7 @@ function sekunden(s) {
 }
 
 /* ---------- Gespeicherte Daten ---------- */
-const LEER = () => ({ v: 1, dabei: false, tage: [1, 3, 4, 6], ziel: 14399, laeufe: {}, extra: [], ausreden: [], unterwegs: null, phasenGesehen: 0, hinweisWeg: false });
+const LEER = () => ({ v: 1, dabei: false, tage: [1, 3, 4, 6], ziel: 14399, laeufe: {}, extra: [], ausreden: [], unterwegs: null, phasenGesehen: 0, hinweisWeg: false, gefeiert: 0 });
 let D = LEER(), speichert = true;
 function pruefe(r) { // nimmt nur an, was die App selbst schreibt
   const d = LEER(), tag = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s), n = (x, a, b) => typeof x === 'number' && x >= a && x <= b;
@@ -39,6 +39,7 @@ function pruefe(r) { // nimmt nur an, was die App selbst schreibt
   d.dabei = !!r.dabei; d.hinweisWeg = !!r.hinweisWeg;
   if (Array.isArray(r.tage) && r.tage.length === 4 && new Set(r.tage).size === 4 && r.tage.every((x) => Number.isInteger(x) && x >= 0 && x <= 6)) d.tage = r.tage.slice();
   if (n(r.ziel, 7200, 28800)) d.ziel = r.ziel;
+  if (n(r.gefeiert, 0, 1e11)) d.gefeiert = r.gefeiert;
   if (n(r.phasenGesehen, 0, 6)) d.phasenGesehen = r.phasenGesehen;
   for (const [k, l] of Object.entries(r.laeufe || {})) {
     if (!/^\d{1,2}-\d$/.test(k) || !l || typeof l !== 'object') continue;
@@ -56,12 +57,32 @@ function pruefe(r) { // nimmt nur an, was die App selbst schreibt
   return d;
 }
 try { D = pruefe(JSON.parse(localStorage.getItem(SPEICHER))); } catch (e) { D = LEER(); }
-function sichern() { try { localStorage.setItem(SPEICHER, JSON.stringify(D)); speichert = true; } catch (e) { speichert = false; } }
+function sichern() { zuordnung = null; try { localStorage.setItem(SPEICHER, JSON.stringify(D)); speichert = true; } catch (e) { speichert = false; } }
 
 /* ---------- Plan ---------- */
 const woche = (s) => Math.floor(abstand(START, s) / 7) + 1;
 const phaseVon = (w) => { const i = PHASEN.findIndex((p) => w <= p.bis); return w < 1 ? 1 : i < 0 ? 6 : i + 1; };
+let zuordnung = null; // Strava-Läufe auf den Plan verteilen; eigene Einträge haben Vorrang
+function strava() {
+  if (zuordnung) return zuordnung;
+  zuordnung = { plan: {}, extra: [] };
+  const z = zuordnung, eigene = [...Object.values(D.laeufe).filter((l) => l.status === 'fertig'), ...D.extra].map((l) => l.am);
+  const rest = STRAVA.liste.filter((s) => { const i = eigene.indexOf(s.am); if (i < 0) return true; eigene.splice(i, 1); return false; });
+  const offen = (w) => (w >= 1 && w <= 39 ? grundplan(w).filter((l) => l.status !== 'fertig' && !z.plan[l.key]) : []);
+  const spaeter = [];
+  for (const s of rest) { const l = offen(woche(s.am)).find((x) => x.am === s.am && (!x.rennen || s.km > 30)); if (l) z.plan[l.key] = s; else spaeter.push(s); }
+  for (const s of spaeter) { // an einem Nachbartag gelaufen? Dann zählt es für den nächstliegenden offenen Lauf
+    const l = offen(woche(s.am)).filter((x) => !x.rennen && Math.abs(abstand(x.am, s.am)) <= 2 && s.km >= x.km * .5).sort((a, b) => Math.abs(abstand(a.am, s.am)) - Math.abs(abstand(b.am, s.am)))[0];
+    if (l) z.plan[l.key] = s; else z.extra.push(s);
+  }
+  return z;
+}
 function wochenlaeufe(w) {
+  const z = strava().plan;
+  return grundplan(w).map((l) => (z[l.key] ? { ...l, status: 'fertig', e: { ...l.e, status: 'fertig', km: z[l.key].km, sek: z[l.key].sek, am: z[l.key].am, strava: true } } : l));
+}
+const extras = () => D.extra.concat(strava().extra);
+function grundplan(w) {
   const p = PLAN[w - 1]; if (!p) return [];
   const mo = plus(START, (w - 1) * 7);
   return p.map((k, i) => {
@@ -71,7 +92,7 @@ function wochenlaeufe(w) {
 }
 const alleLaeufe = () => PLAN.flatMap((_, i) => wochenlaeufe(i + 1));
 const finde = (key) => wochenlaeufe(+key.split('-')[0]).find((l) => l.key === key);
-const gelaufen = () => alleLaeufe().filter((l) => l.status === 'fertig').map((l) => ({ km: l.e.km, sek: l.e.sek, am: l.e.am })).concat(D.extra).sort((a, b) => (a.am < b.am ? -1 : a.am > b.am ? 1 : 0));
+const gelaufen = () => alleLaeufe().filter((l) => l.status === 'fertig').map((l) => ({ km: l.e.km, sek: l.e.sek, am: l.e.am })).concat(extras()).sort((a, b) => (a.am < b.am ? -1 : a.am > b.am ? 1 : 0));
 function vorschlag(l) { // nie ein zu großer Sprung, nach Pausen sanft wieder einsteigen
   const g = gelaufen(), h = heute(), bis = l.am > h ? l.am : h;
   if (l.rennen || l.e.statt || !g.length) return { km: l.km, sanft: false };
@@ -107,7 +128,7 @@ S.start = () => `<div class="voll">${bild('start', 'rise')}<div class="inhalt" s
 
 S.heute = () => {
   const h = heute(), w = woche(h), rest = abstand(h, RENNEN), alle = alleLaeufe();
-  const dran = alle.find((l) => l.am === h && !l.status), fertig = alle.find((l) => l.status === 'fertig' && l.e.am === h) || D.extra.find((l) => l.am === h);
+  const dran = alle.find((l) => l.am === h && !l.status), fertig = alle.find((l) => l.status === 'fertig' && l.e.am === h) || extras().find((l) => l.am === h);
   const naechster = alle.find((l) => l.am > h && !l.status);
   const offen = alle.filter((l) => l.am < h && !l.status && abstand(l.am, h) <= 14 && !l.rennen).pop();
   const ph = phaseVon(w);
@@ -142,12 +163,12 @@ S.lauf = (key) => {
   const frei = [0, 1, 2, 3, 4, 5, 6].map((i) => plus(mo, i)).filter((s) => s >= h && s !== l.am && !belegt.includes(s));
   return `<div class="seite">${zurueck('heute')}<div class="kopf" style="padding:0 6px"><h1 style="margin-top:22px">${l.name}</h1><p class="soft" style="margin-top:6px">${lang(l.am)}</p>
 <div class="drei" style="margin:22px 0"><div class="pan"><b>${km(l.status === 'fertig' ? l.e.km : l.km)} km</b>${l.status === 'fertig' ? 'gelaufen' : 'geplant'}</div><div class="pan"><b>${l.e.sek ? uhr(l.e.sek) : minuten(l.km)}</b>${l.e.sek ? 'Zeit' : 'ungefähr'}</div><div class="pan"><b>${l.e.sek ? tempo(l.e.sek, l.e.km) : 'Leicht'}</b>${l.e.sek ? 'pro km' : 'Tempo'}</div></div>
-${l.am <= h || l.status === 'fertig' ? `<button class="btn" data-a="zeig" data-v="eintragen" data-w="${key}">${l.status === 'fertig' ? 'Lauf ändern' : 'Lauf eintragen'}</button>` : ''}
-${l.status ? `<button class="btn2" data-a="offen" data-v="${key}">${l.status === 'fertig' ? 'Eintrag löschen' : 'Doch wieder einplanen'}</button>` : ''}
+${l.e.strava ? '<p class="soft">Von Strava übernommen. Ändern oder löschen kannst du den Lauf dort.</p>' : l.am <= h || l.status === 'fertig' ? `<button class="btn" data-a="zeig" data-v="eintragen" data-w="${key}">${l.status === 'fertig' ? 'Lauf ändern' : 'Lauf eintragen'}</button>` : ''}
+${l.status && !l.e.strava ? `<button class="btn2" data-a="offen" data-v="${key}">${l.status === 'fertig' ? 'Eintrag löschen' : 'Doch wieder einplanen'}</button>` : ''}
 ${!l.status && !l.rennen && frei.length ? `<h2 style="margin:28px 0 10px">Verschieben auf</h2><div class="zwei">${frei.map((s) => `<button class="kl" data-a="schieb" data-v="${key}" data-w="${s}">${wann(s)}</button>`).join('')}</div>` : ''}</div></div>${tabs('heute')}`;
 };
 
-S.los = (key) => { const l = finde(key), v = vorschlag(l); return `<div class="voll">${bild('los')}<div class="inhalt" style="color:#141416">${zurueck('heute')}<div class="k" style="right:18px;top:36%;font-size:54px" lang="ja" aria-hidden="true">走れ</div><h1 style="font-size:40px;letter-spacing:-1.3px;padding:18px 8px 0">${km(v.km)} km.<br>Los, Marvin!</h1><p style="padding:10px 8px;font-size:17px;font-weight:500">Starte den Lauf auf deiner Watch.</p><div class="unten glas" style="border-radius:34px;padding:14px 14px 6px;color:#fff"><button class="btn" data-a="zeig" data-v="eintragen" data-w="${key}">Ich bin zurück</button><button class="btn2" data-a="zeig" data-v="heute">Später eintragen</button></div></div></div>`; };
+S.los = (key) => { const l = finde(key), v = vorschlag(l); return `<div class="voll">${bild('los')}<div class="inhalt" style="color:#141416">${zurueck('heute')}<div class="k" style="right:18px;top:36%;font-size:54px" lang="ja" aria-hidden="true">走れ</div><h1 style="font-size:40px;letter-spacing:-1.3px;padding:18px 8px 0">${km(v.km)} km.<br>Los, Marvin!</h1><p style="padding:10px 8px;font-size:17px;font-weight:500">Starte den Lauf auf deiner Watch.${STRAVA.verbunden ? '<br>Danach kommt er von selbst hierher.' : ''}</p><div class="unten glas" style="border-radius:34px;padding:14px 14px 6px;color:#fff"><button class="btn" data-a="zeig" data-v="eintragen" data-w="${key}">Ich bin zurück</button><button class="btn2" data-a="zeig" data-v="heute">Später eintragen</button></div></div></div>`; };
 
 S.eintragen = (key) => {
   const ex = key === 'extra', l = ex ? null : finde(key), h = heute(), k = ex ? '' : km(l.status === 'fertig' ? l.e.km : l.am === h ? vorschlag(l).km : l.km);
@@ -194,21 +215,27 @@ S.du = () => {
   const pause = g.length && abstand(g[g.length - 1].am, h) >= 10, m = h.slice(0, 7), au = D.ausreden.filter((a) => a.am.startsWith(m)), gut = au.filter((a) => 'SA'.includes(Object.values(AUSREDEN).flat().find((x) => x[0] === a.was)[1])).length;
   return `<div class="seite"><div class="kopf"><h1>Du gegen dich</h1></div><button data-a="zeig" data-v="ziel" style="position:relative;display:block;width:100%;height:210px;margin-top:18px;border-radius:34px;overflow:hidden" aria-label="Ziel ändern">${bild('ziel')}<span style="position:absolute;left:22px;top:22px;font-weight:600;font-size:15px">Dein Ziel in Berlin<b style="display:block;font-size:44px;line-height:1.15;letter-spacing:-1.6px;font-weight:800">${uhr(D.ziel)}</b>${tempo(D.ziel, 42.195)} pro km</span></button>
 <div class="pan" style="margin-top:12px;padding:20px"><h2>Deine letzten Läufe in km</h2>${l5.length ? `<div class="balken" style="${l5.length < 5 ? `grid-template-columns:repeat(${l5.length},56px)` : ''}">${l5.map((l) => `<div><b>${km(l.km)}</b><i style="height:${Math.round(l.km / max * 100)}px"></i>${kurz(l.am)}</div>`).join('')}</div><p style="margin-top:14px;font-size:15px;color:#D6D7DA">${pause ? 'Kleine Pause? Kein Drama. Arda brauchte 123 statt 96 Stunden und kam trotzdem an.' : `Zusammen schon ${km(ges)} km.`}</p>` : '<p style="margin-top:8px;color:#D6D7DA">Hier wächst dein erster Balken, sobald du einen Lauf einträgst.</p>'}</div>
-<div class="pan menu" style="margin-top:12px;overflow:hidden">${[['plan', 'Trainingsplan', '39 Wochen bis Berlin'], ['tage', 'Lauftage', D.tage.slice().sort().map((t) => TAGE[t]).join(', ')], ['tierlist', 'Ausreden', au.length ? `${au.length} diesen Monat, ${gut === 1 ? 'eine davon' : gut + ' davon'} gut` : 'Diesen Monat noch keine'], ['sichern', 'Sicherung', 'Läufe sichern oder zurückholen']].map(([z, t, s]) => `<button data-a="zeig" data-v="${z}"><span><b>${t}</b><small>${s}</small></span>${ic(I.los, 20)}</button>`).join('')}</div></div>${tabs('du')}`;
+<div class="pan menu" style="margin-top:12px;overflow:hidden">${[['plan', 'Trainingsplan', '39 Wochen bis Berlin'], ['tage', 'Lauftage', D.tage.slice().sort().map((t) => TAGE[t]).join(', ')], ['tierlist', 'Ausreden', au.length ? `${au.length} diesen Monat, ${gut === 1 ? 'eine davon' : gut + ' davon'} gut` : 'Diesen Monat noch keine'], ['strava', 'Strava', STRAVA.verbunden ? (STRAVA.fehler ? 'Schau kurz nach' : 'Verbunden') : 'Läufe automatisch übernehmen'], ['sichern', 'Sicherung', 'Läufe sichern oder zurückholen']].map(([z, t, s]) => `<button data-a="zeig" data-v="${z}"><span><b>${t}</b><small>${s}</small></span>${ic(I.los, 20)}</button>`).join('')}</div></div>${tabs('du')}`;
 };
 
 S.ziel = () => `<div class="seite">${zurueck('du')}<form id="zielform" style="padding:0 6px" novalidate><h1 style="margin-top:22px">Dein Ziel</h1><p class="soft" style="margin-top:6px">Nach dem Testlauf Ende Mai weißt du besser, was realistisch ist. Ankommen ist auch ein Ziel.</p><label for="fziel">Zeit in Stunden, Minuten, Sekunden</label><input id="fziel" autocomplete="off" value="${uhr(D.ziel)}"><p class="fehl" id="fehl" role="alert"></p><button class="btn">Speichern</button></form></div>`;
 
 S.tage = () => `<div class="seite">${zurueck('du')}<form id="tageform" style="padding:0 6px" novalidate><h1 style="margin-top:22px">Deine Lauftage</h1><p class="soft" style="margin-top:6px">Lauf 2 startet am 18. Januar, Lauf 3 Ende März.</p>${['Lauf 1', 'Lauf 2', 'Lauf 3', 'Langer Lauf'].map((n, i) => `<label for="t${i}">${n}</label><select id="t${i}">${TAGELANG.map((t, j) => `<option value="${j}"${D.tage[i] === j ? ' selected' : ''}>${t}</option>`).join('')}</select>`).join('')}<p class="fehl" id="fehl" role="alert"></p><button class="btn">Speichern</button></form></div>`;
 
-S.plan = () => { const jetzt = woche(heute()); return `<div class="seite" style="padding-bottom:40px">${zurueck('du')}<div style="padding:0 6px"><h1 style="margin-top:22px">Trainingsplan</h1><p class="soft" style="margin-top:8px;font-size:15px">Läufe pro Woche in km. Der rote ist der lange Lauf. Ein Vorschlag, kein Muss: Bei Schmerzen geht Pause vor.</p>${PHASEN.map((p, i) => `<h2 style="margin:26px 0 10px">Phase ${i + 1}: ${p.name}</h2>${PLAN.slice(p.von - 1, p.bis).map((x, j) => { const w = p.von + j; return `<div class="pw"${w === jetzt ? ' id="jetzt"' : ''}><span class="soft">${kurz(plus(START, (w - 1) * 7))}</span><span style="font-weight:600">${x.map((k, q) => { const t = (D.laeufe[w + '-' + q] || {}).status === 'fertig' ? `<s>${km(k)}</s>` : km(k); return q === x.length - 1 ? `<em>${t}</em>` : t; }).join(' + ')}</span><span style="font-size:14px;${w === jetzt || w === 22 || w === 39 ? 'color:var(--rot2);font-weight:700' : 'color:var(--soft)'}">${w === jetzt ? 'Diese Woche' : w === 39 ? 'Marathon' : w === 22 ? 'Testlauf' : ERHOLUNG.includes(w) ? 'Erholung' : Math.round(x.reduce((a, b) => a + b, 0)) + ' km'}</span></div>`; }).join('')}`).join('')}</div></div>`; };
+S.plan = () => { const jetzt = woche(heute()), ok = new Set(alleLaeufe().filter((l) => l.status === 'fertig').map((l) => l.key)); return `<div class="seite" style="padding-bottom:40px">${zurueck('du')}<div style="padding:0 6px"><h1 style="margin-top:22px">Trainingsplan</h1><p class="soft" style="margin-top:8px;font-size:15px">Läufe pro Woche in km. Der rote ist der lange Lauf. Ein Vorschlag, kein Muss: Bei Schmerzen geht Pause vor.</p>${PHASEN.map((p, i) => `<h2 style="margin:26px 0 10px">Phase ${i + 1}: ${p.name}</h2>${PLAN.slice(p.von - 1, p.bis).map((x, j) => { const w = p.von + j; return `<div class="pw"${w === jetzt ? ' id="jetzt"' : ''}><span class="soft">${kurz(plus(START, (w - 1) * 7))}</span><span style="font-weight:600">${x.map((k, q) => { const t = ok.has(w + '-' + q) ? `<s>${km(k)}</s>` : km(k); return q === x.length - 1 ? `<em>${t}</em>` : t; }).join(' + ')}</span><span style="font-size:14px;${w === jetzt || w === 22 || w === 39 ? 'color:var(--rot2);font-weight:700' : 'color:var(--soft)'}">${w === jetzt ? 'Diese Woche' : w === 39 ? 'Marathon' : w === 22 ? 'Testlauf' : ERHOLUNG.includes(w) ? 'Erholung' : Math.round(x.reduce((a, b) => a + b, 0)) + ' km'}</span></div>`; }).join('')}`).join('')}</div></div>`; };
 
-S.sichern = (arg) => `<div class="seite">${zurueck('du')}<div style="padding:0 6px"><h1 style="margin-top:22px">Sicherung</h1><p style="margin:8px 0 20px;color:#E2E3E6">Deine Läufe liegen nur auf diesem iPhone. Speichere ab und zu eine Datei, zum Beispiel in iCloud.</p><button class="btn" data-a="export">Sicherung speichern</button><label class="btn2" for="datei" style="margin-top:4px;cursor:pointer">Sicherung zurückholen</label><input id="datei" type="file" accept=".json,application/json" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none"><p class="fehl" id="fehl" role="status">${arg || ''}</p></div></div>`;
+S.sichern = (arg) => `<div class="seite">${zurueck('du')}<div style="padding:0 6px"><h1 style="margin-top:22px">Sicherung</h1><p style="margin:8px 0 20px;color:#E2E3E6">Was du selbst einträgst, liegt nur auf diesem iPhone. Speichere ab und zu eine Datei, zum Beispiel in iCloud. Läufe aus Strava kommen nach dem Verbinden von allein zurück.</p><button class="btn" data-a="export">Sicherung speichern</button><label class="btn2" for="datei" style="margin-top:4px;cursor:pointer">Sicherung zurückholen</label><input id="datei" type="file" accept=".json,application/json" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none"><p class="fehl" id="fehl" role="status">${arg || ''}</p></div></div>`;
+
+S.strava = (arg) => {
+  if (STRAVA.verbunden) { const n = STRAVA.liste.length, d = STRAVA.zeit ? new Date(STRAVA.zeit) : null; return `<div class="seite">${zurueck('du')}<div style="padding:0 6px"><h1 style="margin-top:22px">Mit Strava verbunden</h1><p style="margin:8px 0 20px;color:#E2E3E6">Beende den Lauf auf der Watch und öffne danach diese App. Sobald er bei Strava ist, erscheint er hier.</p><div class="drei" style="grid-template-columns:1fr 1fr;margin-bottom:20px"><div class="pan"><b>${n}</b>${n === 1 ? 'Lauf' : 'Läufe'} seit ${kurz(START)}</div><div class="pan"><b>${d ? d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '–'}</b>${d && text(d) !== text(new Date()) ? 'zuletzt am ' + kurz(text(d)) : 'zuletzt geladen'}</div></div><button class="btn" data-a="abgleich">Jetzt laden</button><p class="fehl" role="status">${arg || STRAVA.fehler}</p><button class="btn2" data-a="trennen">Verbindung trennen</button></div></div>`; }
+  return `<div class="seite">${zurueck('du')}<form id="stravaform" style="padding:0 6px" novalidate><h1 style="margin-top:22px">Mit Strava verbinden</h1><p class="soft" style="margin-top:8px">Einmal einrichten, danach kommen deine Läufe von selbst. Du brauchst dafür dein Strava-Abo.</p><ol style="padding-left:22px;margin:18px 0 0;color:#E2E3E6"><li style="margin-bottom:12px">Öffne <a href="https://www.strava.com/settings/api" target="_blank" rel="noopener" style="color:var(--rot2);font-weight:700">strava.com/settings/api</a> und melde dich an.</li><li style="margin-bottom:12px">Leg eine Anwendung an. Name: <b>Berlin 2027</b>. Webseite: <b style="overflow-wrap:anywhere">${STRAVA.adresse()}</b></li><li style="margin-bottom:12px">Bei „Authorization Callback Domain“ trägst du ein: <b>${location.hostname}</b><button type="button" class="kl" data-a="kopiere" data-v="${location.hostname}" style="display:block;padding:0 18px;margin-top:8px">Adresse kopieren</button></li><li>Kopier Client-ID und Clientschlüssel (Client Secret) hier hinein. Beides bleibt nur auf deinem iPhone.</li></ol><label for="sid">Client-ID</label><input id="sid" inputmode="numeric" autocomplete="off" value="${/^\d+$/.test(STRAVA.id) ? STRAVA.id : ''}"><label for="ssec">Clientschlüssel</label><input id="ssec" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"><p class="fehl" id="fehl" role="alert">${arg || STRAVA.fehler}</p><button class="btn">Weiter zu Strava</button></form>${STRAVA.id ? `<form id="codeform" style="padding:0 6px" novalidate><h2 style="margin-top:34px">Code von Strava bekommen?</h2><p class="soft" style="margin-top:6px">Falls sich Safari statt der App geöffnet hat, füg den Code hier ein.</p><input id="scode" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Code von Strava"><button class="btn" style="margin-top:12px;background:#3A3C42">Code einlösen</button></form>` : ''}</div>`;
+};
+S.code = (c) => `<div class="seite" style="padding-bottom:40px"><div style="padding:0 6px"><h1 style="margin-top:22px">Fast geschafft</h1><p style="margin:8px 0 18px;color:#E2E3E6">Kopier diesen Code, öffne die App über ihr Symbol und füg ihn unter Du, Strava ein. Er gilt nur kurz.</p><input id="codezeile" readonly value="${c}" aria-label="Code"><button class="btn" style="margin-top:14px" data-a="kopiere" data-v="${c}">Code kopieren</button><p class="fehl" id="fehl" role="status"></p></div></div>`;
 
 /* ---------- Steuerung ---------- */
 let sicht = 'heute', wert = '';
 function zeig(n, a = '') {
-  if (!D.dabei) n = 'start';
+  if (!D.dabei && n !== 'code') n = 'start';
   if (n === 'heute') { const fertig = PHASEN.findIndex((p) => woche(heute()) <= p.bis), bis = fertig < 0 ? 5 : fertig; for (let i = D.phasenGesehen + 1; i <= bis; i++) { if (alleLaeufe().some((l) => l.w >= PHASEN[i - 1].von && l.w <= PHASEN[i - 1].bis && l.status === 'fertig')) { n = 'aufstieg'; a = String(i); break; } } }
   sicht = n; wert = a; app.innerHTML = S[n](a); scrollTo(0, 0);
   if (n === 'plan') { const j = document.getElementById('jetzt'); if (j) j.scrollIntoView({ block: 'center' }); }
@@ -226,6 +253,9 @@ const T = {
   kat: (v, w) => { kat = v; zeig('ausreden', w); },
   ausrede: (v, w) => { const h = heute(); if (!D.ausreden.some((a) => a.was === v && a.am === h)) { D.ausreden.push({ was: v, am: h }); sichern(); } zeig('urteil', v + '|' + w); },
   aufgestiegen: (n) => { D.phasenGesehen = +n; sichern(); zeig('phase', String(+n + 1)); },
+  abgleich: async () => { zeig('strava', 'Wird geladen …'); await STRAVA.abgleich(true); zuordnung = null; if (sicht === 'strava') zeig('strava', STRAVA.fehler || 'Alles auf dem neuesten Stand.'); },
+  trennen: async () => { await STRAVA.trennen(); zuordnung = null; zeig('strava', 'Verbindung getrennt.'); },
+  kopiere: async (v) => { const b = document.activeElement; try { await navigator.clipboard.writeText(v); if (b && b.dataset && b.dataset.a === 'kopiere') b.textContent = 'Kopiert'; } catch (e) { const f = document.getElementById('fehl'); if (f) f.textContent = 'Kopieren hat nicht geklappt. Halte den Text gedrückt und kopier ihn von Hand.'; } },
   export: async () => {
     const name = `lauf-sicherung-${heute()}.json`, inhalt = JSON.stringify(D), datei = new File([inhalt], name, { type: 'application/json' });
     try { if (navigator.canShare && navigator.canShare({ files: [datei] })) { await navigator.share({ files: [datei] }); return; } } catch (e) { if (e.name === 'AbortError') return; }
@@ -244,6 +274,13 @@ app.addEventListener('submit', (e) => {
     if (key === 'extra') { D.extra.push({ km: k, sek: s, am }); sichern(); } else setz(key, { ...D.laeufe[key], status: 'fertig', km: k, sek: s, am });
     zeig('geschafft', JSON.stringify({ km: k, sek: s }));
   }
+  if (f.id === 'stravaform') {
+    const id = $('sid').value.trim(), sec = $('ssec').value.trim();
+    if (!/^\d{1,12}$/.test(id)) return fehl('Die Client-ID besteht nur aus Ziffern.', 'sid');
+    if (!/^[a-z0-9]{20,80}$/i.test(sec)) return fehl('Der Clientschlüssel fehlt oder ist unvollständig.', 'ssec');
+    location.href = STRAVA.anmelden(id, sec); return;
+  }
+  if (f.id === 'codeform') { const c = $('scode').value.trim(); if (!/^[a-z0-9]{10,100}$/i.test(c)) return fehl('Der Code sieht nicht richtig aus.', 'scode'); verbinde(c, ''); return; }
   if (f.id === 'zielform') { const t = $('fziel').value.trim(), s = t.split(':').length === 2 ? sekunden(t + ':00') : sekunden(t); if (!(s >= 7200 && s <= 28800)) return fehl('Schreib die Zeit so: 3:59:59.', 'fziel'); D.ziel = s; sichern(); zeig('du'); }
   if (f.id === 'tageform') { const t = [0, 1, 2, 3].map((i) => +$('t' + i).value); if (new Set(t).size < 4) return fehl('Jeder Lauf braucht einen eigenen Tag.'); D.tage = t; sichern(); zeig('du'); }
 });
@@ -251,7 +288,27 @@ app.addEventListener('change', (e) => {
   if (e.target.id !== 'datei' || !e.target.files[0]) return;
   e.target.files[0].text().then((t) => { const r = JSON.parse(t); if (!r || r.v !== 1 || !r.laeufe) throw 0; D = pruefe(r); D.dabei = true; sichern(); zeig('sichern', 'Deine Läufe sind wieder da.'); }).catch(() => { document.getElementById('fehl').textContent = 'Das ist keine Sicherung dieser App.'; });
 });
+async function verbinde(code, scope) {
+  zeig('strava', 'Einen Moment …');
+  try { await STRAVA.einloesen(code, scope); await STRAVA.abgleich(true); D.gefeiert = Math.max(0, ...STRAVA.liste.map((l) => l.t)); sichern(); zeig('strava', STRAVA.fehler || 'Verbunden. Deine Läufe sind da.'); } catch (e) { zeig('strava', e.message); }
+}
+async function aktualisiere() { // beim Öffnen: neue Läufe holen und den neuesten feiern
+  if (!STRAVA.verbunden) return;
+  const vorher = STRAVA.fehler, neu = await STRAVA.abgleich(false);
+  if (!neu) { if (STRAVA.fehler !== vorher && sicht === 'du') zeig('du'); return; }
+  zuordnung = null;
+  const l = STRAVA.liste[STRAVA.liste.length - 1], frisch = l && l.t > D.gefeiert && abstand(l.am, heute()) <= 1 && !Object.values(D.laeufe).concat(D.extra).some((x) => x.km && x.am === l.am);
+  if (l && l.t > D.gefeiert) D.gefeiert = l.t;
+  if (D.unterwegs) { const u = finde(D.unterwegs.key); if (u && u.status === 'fertig') D.unterwegs = null; }
+  sichern();
+  if (frisch && (sicht === 'heute' || sicht === 'los')) zeig('geschafft', JSON.stringify({ km: l.km, sek: l.sek }));
+  else if (['heute', 'weg', 'du', 'plan'].includes(sicht)) { const y = scrollY; zeig(sicht); scrollTo(0, y); }
+}
 let tagJetzt = heute();
-document.addEventListener('visibilitychange', () => { if (!document.hidden && heute() !== tagJetzt) { tagJetzt = heute(); if (sicht === 'heute' || sicht === 'weg' || sicht === 'du') zeig(sicht); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) aktualisiere(); if (!document.hidden && heute() !== tagJetzt) { tagJetzt = heute(); if (sicht === 'heute' || sicht === 'weg' || sicht === 'du') zeig(sicht); } });
 if ('serviceWorker' in navigator && /\.github\.io$|^localhost$/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
-zeig('heute');
+const zurueckVonStrava = STRAVA.rueckkehr();
+if (!zurueckVonStrava) { zeig('heute'); aktualisiere(); }
+else if (zurueckVonStrava.fehler) zeig('strava', 'Du hast bei Strava abgebrochen. Du kannst es jederzeit noch einmal versuchen.');
+else if (zurueckVonStrava.hier) verbinde(zurueckVonStrava.code, zurueckVonStrava.scope);
+else zeig('code', /^[a-z0-9]{10,100}$/i.test(zurueckVonStrava.code) ? zurueckVonStrava.code : '');
