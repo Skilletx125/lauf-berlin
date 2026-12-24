@@ -9,3 +9,4 @@ Persönliche Web-App für die Vorbereitung auf den Berlin-Marathon am 26. Septem
 - `sw.js`: macht die App offline nutzbar; nach jeder Änderung die Nummer in `V` erhöhen
 
 Eingetragene Läufe bleiben nur auf dem Gerät.
+- `widget.js`, `widget.html`: iPhone-Widget für Scriptable und die Anleitung dazu
