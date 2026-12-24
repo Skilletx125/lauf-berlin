@@ -1,0 +1,11 @@
+<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Verbindungstest</title><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"></head>
+<body><h1>Verbindungstest</h1><p>Prüft ohne Konto, ob Strava Anfragen aus dem Browser beantwortet.</p><ul id="l"></ul><p id="e">läuft</p>
+<script>
+const zeile=(t)=>{const li=document.createElement('li');li.textContent=t;document.getElementById('l').append(li)};
+const pruef=async(n,u,o)=>{try{const r=await fetch(u,o);zeile(n+': lesbar, Status '+r.status+', '+(await r.text()).slice(0,120))}catch(e){zeile(n+': blockiert, '+e.message)}};
+(async()=>{
+await pruef('Anmeldung','https://www.strava.com/oauth/token',{method:'POST',body:new URLSearchParams({client_id:'0',client_secret:'test',code:'test',grant_type:'authorization_code'})});
+await pruef('Anmeldung v3','https://www.strava.com/api/v3/oauth/token',{method:'POST',body:new URLSearchParams({client_id:'0',client_secret:'test',code:'test',grant_type:'authorization_code'})});
+await pruef('Laeufe','https://www.strava.com/api/v3/athlete/activities',{headers:{Authorization:'Bearer test'}});
+document.getElementById('e').textContent='fertig'})();
+</script></body></html>
