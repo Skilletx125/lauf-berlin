@@ -1,6 +1,8 @@
 // Marvin läuft Berlin: Widget für die App Scriptable (Größe: Mittel)
 // Lauftage: 0 = Montag bis 6 = Sonntag. Reihenfolge: Lauf 1, Lauf 2, Lauf 3, langer Lauf.
 const LAUFTAGE = [1, 3, 4, 6];
+// Kurzbefehl, der beim Antippen die App öffnet. Leer lassen, wenn du keinen angelegt hast.
+const KURZBEFEHL = 'Berlin';
 const SEITE = 'https://skilletx125.github.io/lauf-berlin/';
 const RENNEN = '2027-09-26';
 
@@ -64,6 +66,7 @@ async function baue() {
   zeile(t.unten, Font.boldSystemFont(16), '#FFFFFF');
   const morgen = new Date(heute); morgen.setDate(morgen.getDate() + 1); morgen.setHours(0, 1, 0, 0);
   w.refreshAfterDate = morgen;
+  if (KURZBEFEHL) w.url = 'shortcuts://run-shortcut?name=' + encodeURIComponent(KURZBEFEHL);
   return w;
 }
 
