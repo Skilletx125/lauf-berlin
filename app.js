@@ -16,6 +16,8 @@ const lang = (s) => { const d = datum(s); return `${TAGELANG[wtag(s)]}, ${d.getD
 const test = /[?&]heute=(\d{4}-\d{2}-\d{2})/.exec(location.search);
 const heute = () => (test ? test[1] : text(new Date()));
 
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
 /* ---------- Zahlen ---------- */
 const km = (v) => String(Math.round(v * 100) / 100).replace('.', ',');
 const zahl = (s) => parseFloat(String(s).trim().replace(',', '.'));
@@ -31,6 +33,7 @@ function sekunden(s) {
 }
 
 /* ---------- Gespeicherte Daten ---------- */
+const TEMPO = /^\d{1,2}:\d{2}(–\d{1,2}:\d{2})?$/;
 const UMFANG = { 80: 'Deutlich weniger', 90: 'Etwas weniger', 100: 'Wie vorgeschlagen', 110: 'Etwas mehr' };
 const LEER = () => ({ v: 1, dabei: false, tage: [1, 3, 4, 6], ziel: 14399, laeufe: {}, extra: [], ausreden: [], unterwegs: null, phasenGesehen: 0, hinweisWeg: false, gefeiert: 0, umfang: 100, hoechstens: 4 });
 let D = LEER(), speichert = true;
@@ -52,6 +55,7 @@ function pruefe(r) { // nimmt nur an, was die App selbst schreibt
     if (tag(l.auf)) o.auf = l.auf;
     if (n(l.statt, 1, 50)) o.statt = l.statt;
     if (l.weg === true) o.weg = true;
+    if (o.statt) { if (typeof l.titel === 'string') o.titel = l.titel.slice(0, 40); if (typeof l.notiz === 'string') o.notiz = l.notiz.slice(0, 200); if (typeof l.tempo === 'string' && TEMPO.test(l.tempo)) o.tempo = l.tempo; }
     if (l.neu === true && o.statt && o.auf) o.neu = true;
     if (Object.keys(o).length) d.laeufe[k] = o;
   }
@@ -96,12 +100,77 @@ function grundplan(w) {
     const lg = i === p.length - 1, key = w + '-' + i, e = D.laeufe[key] || {}, rennen = w === 39 && lg, fest = rennen || (w === 22 && lg);
     if (e.weg || (!lg && i >= D.hoechstens - 1 && !e.status && !e.statt)) return;
     const plan = fest ? k : Math.max(Math.min(k, 3), Math.round(k * D.umfang / 100));
-    liste.push({ key, w, plan, km: e.statt || plan, lang: lg, rennen, am: rennen ? RENNEN : e.auf || plus(mo, D.tage[lg ? 3 : i]), status: e.status || '', e, name: rennen ? 'Berlin-Marathon' : fest && !e.statt ? 'Testlauf Halbmarathon' : lg ? 'Langer Lauf' : 'Lockerer Lauf' });
+    liste.push({ key, w, plan, km: e.statt || plan, lang: lg, rennen, am: rennen ? RENNEN : e.auf || plus(mo, D.tage[lg ? 3 : i]), status: e.status || '', e, name: rennen ? 'Berlin-Marathon' : e.titel ? esc(e.titel) : fest && !e.statt ? 'Testlauf Halbmarathon' : lg ? 'Langer Lauf' : 'Lockerer Lauf' });
   });
-  for (let i = 5; i <= 9; i++) { const key = w + '-' + i, e = D.laeufe[key]; if (e && e.neu) liste.push({ key, w, plan: e.statt, km: e.statt, lang: false, rennen: false, am: e.auf, status: e.status || '', e, name: 'Eigener Lauf' }); }
+  for (let i = 5; i <= 9; i++) { const key = w + '-' + i, e = D.laeufe[key]; if (e && e.neu) liste.push({ key, w, plan: e.statt, km: e.statt, lang: false, rennen: false, am: e.auf, status: e.status || '', e, name: e.titel ? esc(e.titel) : 'Eigener Lauf' }); }
   return liste.sort((a, b) => (a.am < b.am ? -1 : a.am > b.am ? 1 : 0));
 }
 const summe = (w) => wochenlaeufe(w).reduce((a, l) => a + (l.status === 'fertig' ? l.e.km : l.status === 'aus' ? 0 : l.km), 0);
+/* ---------- Wochenplan aus ChatGPT einlesen ---------- */
+const VORLAGE = `Schreib mir ab jetzt am Ende jedes Wochenplans zusätzlich einen Block für meine Lauf-App. Eine Zeile pro Lauf, ohne Ruhetage und ohne Krafttraining, genau in diesem Format:
+
+LAUF | JJJJ-MM-TT | Kilometer | Art | Tempo pro km | kurzer Hinweis
+
+Beispiel:
+LAUF | 2026-12-29 | 5 | Lockerer Lauf | 7:15-7:45 | Ruhig bleiben
+
+Ist ein Lauf nach Zeit geplant, schätze die Kilometer. Setz den Block in ein Codefeld, damit ich ihn mit einem Tipp kopieren kann. Merk dir das für alle künftigen Wochenpläne.`;
+function liesPlan(t) {
+  const h = heute(), aus = new Map(), ohneKm = [], echt = (s) => text(datum(s)) === s;
+  // nur ein Wochentag angegeben: ab Samstag ist die nächste Woche gemeint
+  const mo = plus(h, (wtag(h) >= 5 ? 7 : 0) - wtag(h));
+  let ohneDatum = false, tagDavor = '';
+  const zeilen = String(t).slice(0, 20000).split(/\r?\n/).map((z) => z.replace(/[*_`#>]/g, '').trim()).filter(Boolean), fest = zeilen.filter((z) => /^\|?\s*LAUF\s*\|/i.test(z) && /\d{4}-\d{2}-\d{2}/.test(z));
+  for (const z of fest.length ? fest : zeilen) {
+    let am = '', m;
+    if ((m = /(20\d{2})-(\d{2})-(\d{2})/.exec(z))) am = m[0];
+    else if ((m = /\b(\d{1,2})\.\s?(\d{1,2})\.(?:\s?(20\d{2}))?/.exec(z))) { const j = m[3] || (h.slice(5, 7) === '12' && +m[2] < 6 ? +h.slice(0, 4) + 1 : h.slice(0, 4)); am = `${j}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; }
+    else if ((m = /(?:^|[^a-zäöü])(montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|mo|di|mi|do|fr|sa|so)(?=[\s.:,|(–-]|$)/i.exec(z)) && (m[1].length > 2 || m.index < 4)) { am = plus(mo, TAGE.findIndex((x) => x.toLowerCase() === m[1].slice(0, 2).toLowerCase())); ohneDatum = true; }
+    if (am && !echt(am)) am = '';
+    const spalten = z.replace(/^\||\|$/g, '').split('|').map((x) => x.trim());
+    let k = NaN, titel = '', notiz = '', tp = '';
+    if (fest.length) { k = zahl(spalten[2]); titel = spalten[3] || ''; tp = spalten[4] || ''; notiz = spalten.slice(5).join(' ').trim(); }
+    else {
+      const rest = z.replace(/\d+\s?[x×]\s?\d+(?:[.,]\d+)?\s?k?m\b/gi, ' '), kms = /(\d+(?:[.,]\d+)?)(?:\s?[–-]\s?(\d+(?:[.,]\d+)?))?\s?(?:km|kilometer)\b(?!\s?\/)/i.exec(rest);
+      if (kms) k = zahl(kms[2] || kms[1]);
+      const a = /intervall|tempolauf|tempodauerlauf|langer lauf|longrun|long run|steigerung|regeneration|fahrtspiel|halbmarathon|locker|leistungstest/i.exec(z);
+      titel = a ? { intervall: 'Intervalle', tempolauf: 'Tempolauf', tempodauerlauf: 'Tempolauf', 'langer lauf': 'Langer Lauf', longrun: 'Langer Lauf', 'long run': 'Langer Lauf', steigerung: 'Steigerungen', regeneration: 'Regenerationslauf', fahrtspiel: 'Fahrtspiel', halbmarathon: 'Halbmarathon', locker: 'Lockerer Lauf', leistungstest: 'Leistungstest' }[a[0].toLowerCase()] : 'Lauf'; tp = z;
+      if (!am && tagDavor && kms && !aus.has(tagDavor)) am = tagDavor; // Datum steht in der Zeile darüber
+      if (am) tagDavor = am;
+    }
+    const tm = /(\d{1,2}:\d{2})(?:\s?(?:min)?\s?[–-]\s?(\d{1,2}:\d{2}))?/.exec(tp);
+    if (!am) continue;
+    if (!(k >= 1 && k <= 50)) { if (/\b(lauf|laufen|joggen|dauerlauf)\b/i.test(z) && !/ruhetag|kein lauf/i.test(z)) ohneKm.push(z.slice(0, 60)); continue; }
+    if (aus.has(am)) { const x = aus.get(am); if (k > x.km && !fest.length) x.km = k; continue; }
+    aus.set(am, { am, km: Math.round(k * 10) / 10, titel: titel.slice(0, 40), notiz: notiz.replace(/^[-–]$/, '').slice(0, 200), tempo: tm && +tm[1].split(':')[0] >= 3 && +tm[1].split(':')[0] <= 12 ? tm[1] + (tm[2] ? '–' + tm[2] : '') : '' });
+  }
+  const alle = [...aus.values()].sort((a, b) => (a.am < b.am ? -1 : 1)), gut = [], raus = [];
+  for (const l of alle) {
+    const w = woche(l.am);
+    if (w < 1 || w > 39 || l.am === RENNEN) raus.push([l, l.am === RENNEN ? 'Marathontag bleibt' : 'außerhalb des Plans']);
+    else if (l.am < h) raus.push([l, 'liegt in der Vergangenheit']);
+    else if (wochenlaeufe(w).some((x) => x.status === 'fertig' && x.e.am === l.am)) raus.push([l, 'schon gelaufen']);
+    else gut.push(l);
+  }
+  return { gut, raus, ohneKm: ohneKm.filter((z) => z), ohneDatum };
+}
+function setzePlan(liste) { // ersetzt in den betroffenen Wochen alle offenen Läufe ab heute
+  const h = heute();
+  for (const w of new Set(liste.map((l) => woche(l.am)))) {
+    const neu = liste.filter((l) => woche(l.am) === w), lg = neu.reduce((a, l) => (l.km > a.km ? l : a)), alt = PLAN[w - 1].map((_, i) => w + '-' + i), lk = alt[alt.length - 1], sicht = grundplan(w), rennen = w === 39;
+    const frei = (k) => { const l = sicht.find((x) => x.key === k), e = D.laeufe[k] || {}; return l ? !l.status && l.am >= h && !strava().plan[k] : !e.status; };
+    const slots = alt.filter((k, i) => !(rennen && i === alt.length - 1) && frei(k));
+    for (const k of Object.keys(D.laeufe)) if (k.startsWith(w + '-') && D.laeufe[k].neu && !D.laeufe[k].status && D.laeufe[k].auf >= h && !strava().plan[k]) delete D.laeufe[k];
+    slots.forEach((k) => { D.laeufe[k] = { weg: true }; });
+    const leicht = slots.filter((k) => k !== lk);
+    for (const l of neu) {
+      const e = { statt: l.km, auf: l.am, titel: l.titel || 'Lauf' }; if (l.notiz) e.notiz = l.notiz; if (l.tempo) e.tempo = l.tempo;
+      let k = l === lg && slots.includes(lk) ? lk : leicht.shift();
+      if (!k) { let i = 5; while (i <= 9 && D.laeufe[w + '-' + i]) i++; if (i > 9) continue; k = w + '-' + i; e.neu = true; }
+      D.laeufe[k] = e;
+    }
+  }
+}
 function warnung(w) { // großer Sprung gegenüber den drei Wochen davor?
   if (w >= 37) return '';
   const vor = [1, 2, 3].map((n) => w - n).filter((n) => n >= 1).map((n) => Math.max(summe(n), 0)), hier = summe(w), max = Math.max(0, ...vor);
@@ -160,7 +229,7 @@ S.heute = () => {
     karte = `<div style="color:#D6D7DA;font-size:14px">Berlin-Marathon</div><h2>${r.status === 'fertig' ? 'Du hast es geschafft.' : 'Wie war Berlin?'}</h2><p style="margin:12px 0 16px">${r.status === 'fertig' ? `${km(r.e.km)} km${r.e.sek ? ' in ' + uhr(r.e.sek) : ''}. Das nimmt dir keiner mehr.` : 'Trag deinen Marathon ein.'}</p>${r.status === 'fertig' ? '' : `<button class="btn" data-a="zeig" data-v="eintragen" data-w="39-2">Marathon eintragen</button>`}`;
   } else if (dran) {
     const v = vorschlag(dran), unterwegs = D.unterwegs && D.unterwegs.key === dran.key;
-    karte = `<div style="color:#D6D7DA;font-size:14px">${dran.rennen ? 'Heute ist Berlin' : `Tagesquest, Phase ${ph}`}</div><h2>${dran.name}</h2><div class="fakt"><div>${ic(I.weg, 19)}<b>${km(v.km)} km</b><small>Strecke</small></div><div>${ic(I.zeit, 19)}<b>${dran.rennen ? uhr(D.ziel) : minuten(v.km)}</b><small>${dran.rennen ? 'Ziel' : 'ungefähr'}</small></div><div>${ic(I.blatt, 19)}<b>${dran.rennen ? 'Dein Tag' : 'Leicht'}</b><small>${dran.rennen ? 'genieß ihn' : 'Tempo'}</small></div></div>${v.sanft ? `<p style="margin:-4px 0 14px;font-size:15px;color:#E2E3E6">Kürzer als im Plan (${km(dran.km)} km), damit der Sprung nicht zu groß wird.</p>` : ''}<button class="btn" data-a="${unterwegs ? 'zeig' : 'loslaufen'}" data-v="${unterwegs ? 'eintragen' : dran.key}" data-w="${dran.key}">${unterwegs ? 'Ich bin zurück' : 'Loslaufen'}</button>`;
+    karte = `<div style="color:#D6D7DA;font-size:14px">${dran.rennen ? 'Heute ist Berlin' : `Tagesquest, Phase ${ph}`}</div><h2>${dran.name}</h2><div class="fakt"><div>${ic(I.weg, 19)}<b>${km(v.km)} km</b><small>Strecke</small></div><div>${ic(I.zeit, 19)}<b>${dran.rennen ? uhr(D.ziel) : minuten(v.km)}</b><small>${dran.rennen ? 'Ziel' : 'ungefähr'}</small></div><div>${ic(I.blatt, 19)}<b>${dran.rennen ? 'Dein Tag' : dran.e.tempo || 'Leicht'}</b><small>${dran.rennen ? 'genieß ihn' : dran.e.tempo ? 'pro km' : 'Tempo'}</small></div></div>${dran.e.notiz ? `<p style="margin:-4px 0 14px;font-size:15px;color:#E2E3E6">${esc(dran.e.notiz)}</p>` : ''}${v.sanft ? `<p style="margin:-4px 0 14px;font-size:15px;color:#E2E3E6">Kürzer als im Plan (${km(dran.km)} km), damit der Sprung nicht zu groß wird.</p>` : ''}<button class="btn" data-a="${unterwegs ? 'zeig' : 'loslaufen'}" data-v="${unterwegs ? 'eintragen' : dran.key}" data-w="${dran.key}">${unterwegs ? 'Ich bin zurück' : 'Loslaufen'}</button>`;
   } else {
     const f = fertig && (fertig.e || fertig);
     karte = `<div style="color:#D6D7DA;font-size:14px">${f ? 'Tagesquest geschafft' : 'Heute frei'}</div><h2>${f ? `${km(f.km)} km gelaufen` : 'Beine hoch.'}</h2><p style="margin:10px 0 16px;color:#E2E3E6">${naechster ? `Nächster Lauf: ${wann(naechster.am)}, ${km(vorschlag(naechster).km)} km` : 'Kein weiterer Lauf geplant.'}</p><button class="btn" style="background:#3A3C42" data-a="zeig" data-v="eintragen" data-w="extra">Extra-Lauf eintragen</button>`;
@@ -201,7 +270,7 @@ S.lauf = (key) => {
   const l = finde(key), h = heute(), mo = plus(START, (l.w - 1) * 7), belegt = wochenlaeufe(l.w).filter((x) => x.key !== key).map((x) => x.am);
   const frei = [0, 1, 2, 3, 4, 5, 6].map((i) => plus(mo, i)).filter((s) => s >= h && s !== l.am && !belegt.includes(s));
   return `<div class="seite">${zurueck('heute')}<div class="kopf" style="padding:0 6px"><h1 style="margin-top:22px">${l.name}</h1><p class="soft" style="margin-top:6px">${lang(l.am)}</p>
-<div class="drei" style="margin:22px 0"><div class="pan"><b>${km(l.status === 'fertig' ? l.e.km : l.km)} km</b>${l.status === 'fertig' ? 'gelaufen' : 'geplant'}</div><div class="pan"><b>${l.e.sek ? uhr(l.e.sek) : minuten(l.km)}</b>${l.e.sek ? 'Zeit' : 'ungefähr'}</div><div class="pan"><b>${l.e.sek ? tempo(l.e.sek, l.e.km) : 'Leicht'}</b>${l.e.sek ? 'pro km' : 'Tempo'}</div></div>
+<div class="drei" style="margin:22px 0"><div class="pan"><b>${km(l.status === 'fertig' ? l.e.km : l.km)} km</b>${l.status === 'fertig' ? 'gelaufen' : 'geplant'}</div><div class="pan"><b>${l.e.sek ? uhr(l.e.sek) : minuten(l.km)}</b>${l.e.sek ? 'Zeit' : 'ungefähr'}</div><div class="pan"><b>${l.e.sek ? tempo(l.e.sek, l.e.km) : l.e.tempo || 'Leicht'}</b>${l.e.sek || l.e.tempo ? 'pro km' : 'Tempo'}</div></div>${l.e.notiz ? `<p style="margin:-6px 0 18px;color:#E2E3E6">${esc(l.e.notiz)}</p>` : ''}
 ${l.e.strava ? '<p class="soft">Von Strava übernommen. Ändern oder löschen kannst du den Lauf dort.</p>' : l.am <= h || l.status === 'fertig' ? `<button class="btn" data-a="zeig" data-v="eintragen" data-w="${key}">${l.status === 'fertig' ? 'Lauf ändern' : 'Lauf eintragen'}</button>` : ''}
 ${l.status && !l.e.strava ? `<button class="btn2" data-a="offen" data-v="${key}">${l.status === 'fertig' ? 'Eintrag löschen' : 'Doch wieder einplanen'}</button>` : ''}
 ${!l.status && !l.rennen ? `<div style="display:flex;justify-content:space-between;align-items:center;margin-top:22px"><h2>Strecke</h2>${regler(l)}</div>${warnung(l.w) ? `<p class="fehl">${warnung(l.w)}</p>` : ''}` : ''}
@@ -264,13 +333,22 @@ S.tage = () => `<div class="seite">${zurueck('du')}<form id="tageform" style="pa
 
 S.plan = () => {
   const jetzt = woche(heute());
-  return `<div class="seite" style="padding-bottom:40px">${zurueck('du')}<div style="padding:0 6px"><h1 style="margin-top:22px">Trainingsplan</h1><p class="soft" style="margin:8px 0 16px;font-size:15px">Läufe pro Woche in km, der lange Lauf ist rot. Tippe auf eine Woche, um sie zu ändern.</p><button class="btn" style="background:#3A3C42" data-a="zeig" data-v="anpassen">Ganzen Plan anpassen</button>${PHASEN.map((p, i) => `<h2 style="margin:26px 0 10px">Phase ${i + 1}: ${p.name}</h2>${Array.from({ length: p.bis - p.von + 1 }, (_, j) => { const w = p.von + j, l = wochenlaeufe(w).sort((a, b) => a.lang - b.lang), eigen = l.some((x) => x.e.statt || x.e.neu) || PLAN[w - 1].some((_, q) => (D.laeufe[w + '-' + q] || {}).weg); return `<button class="pw" style="width:100%"${w === jetzt ? ' id="jetzt"' : ''} data-a="zeig" data-v="woche" data-w="${w}"><span class="soft">${kurz(plus(START, (w - 1) * 7))}</span><span style="font-weight:600">${l.map((x) => { const t = x.status === 'fertig' ? `<s>${km(x.e.km)}</s>` : x.status === 'aus' ? '–' : km(x.km); return x.lang ? `<em>${t}</em>` : t; }).join(' + ') || 'frei'}</span><span style="font-size:14px;${w === jetzt || w === 22 || w === 39 ? 'color:var(--rot2);font-weight:700' : 'color:var(--soft)'}">${w === jetzt ? 'Diese Woche' : w === 39 ? 'Marathon' : eigen ? 'Angepasst' : w === 22 ? 'Testlauf' : ERHOLUNG.includes(w) ? 'Erholung' : km(Math.round(summe(w))) + ' km'}</span></button>`; }).join('')}`).join('')}<p class="soft" style="margin-top:24px;font-size:15px">Der Plan ist ein Vorschlag und ersetzt keinen Trainer. Bei Schmerzen geht Pause vor.</p></div></div>`;
+  return `<div class="seite" style="padding-bottom:40px">${zurueck('du')}<div style="padding:0 6px"><h1 style="margin-top:22px">Trainingsplan</h1><p class="soft" style="margin:8px 0 16px;font-size:15px">Läufe pro Woche in km, der lange Lauf ist rot. Tippe auf eine Woche, um sie zu ändern.</p><button class="btn" style="background:#3A3C42" data-a="zeig" data-v="anpassen">Ganzen Plan anpassen</button><button class="btn" style="margin-top:8px" data-a="zeig" data-v="chatgpt">Wochenplan aus ChatGPT</button>${PHASEN.map((p, i) => `<h2 style="margin:26px 0 10px">Phase ${i + 1}: ${p.name}</h2>${Array.from({ length: p.bis - p.von + 1 }, (_, j) => { const w = p.von + j, l = wochenlaeufe(w).sort((a, b) => a.lang - b.lang), eigen = l.some((x) => x.e.statt || x.e.neu) || PLAN[w - 1].some((_, q) => (D.laeufe[w + '-' + q] || {}).weg); return `<button class="pw" style="width:100%"${w === jetzt ? ' id="jetzt"' : ''} data-a="zeig" data-v="woche" data-w="${w}"><span class="soft">${kurz(plus(START, (w - 1) * 7))}</span><span style="font-weight:600">${l.map((x) => { const t = x.status === 'fertig' ? `<s>${km(x.e.km)}</s>` : x.status === 'aus' ? '–' : km(x.km); return x.lang ? `<em>${t}</em>` : t; }).join(' + ') || 'frei'}</span><span style="font-size:14px;${w === jetzt || w === 22 || w === 39 ? 'color:var(--rot2);font-weight:700' : 'color:var(--soft)'}">${w === jetzt ? 'Diese Woche' : w === 39 ? 'Marathon' : eigen ? 'Angepasst' : w === 22 ? 'Testlauf' : ERHOLUNG.includes(w) ? 'Erholung' : km(Math.round(summe(w))) + ' km'}</span></button>`; }).join('')}`).join('')}<p class="soft" style="margin-top:24px;font-size:15px">Der Plan ist ein Vorschlag und ersetzt keinen Trainer. Bei Schmerzen geht Pause vor.</p></div></div>`;
 };
 
 S.woche = (arg) => {
   const w = +arg, l = wochenlaeufe(w), mo = plus(START, (w - 1) * 7), h = heute(), vorbei = plus(mo, 6) < h, p = phaseVon(w), warn = warnung(w);
   return `<div class="seite" style="padding-bottom:40px">${zurueck('plan')}<div style="padding:0 6px"><h1 style="margin-top:22px">Woche ab ${kurz(mo)}</h1><p class="soft" style="margin:6px 0 18px">Phase ${p}, zusammen ${km(summe(w))} km</p>${l.map((x) => `<div style="padding:14px 0;border-top:1px solid var(--line)"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div><b style="display:block;font-size:17px">${TAGELANG[wtag(x.am)]}</b><small class="soft" style="font-size:14px">${x.status === 'fertig' ? 'Geschafft' : x.status === 'aus' ? 'Ausgefallen' : x.name}</small></div>${x.status || x.rennen ? `<b style="font-size:18px">${km(x.status === 'fertig' ? x.e.km : x.km)} km</b>` : regler(x)}</div>${x.status || x.rennen ? '' : `<div style="display:flex;gap:22px"><button data-a="zeig" data-v="lauf" data-w="${x.key}" style="min-height:44px;font-weight:600;font-size:15px;color:#E2E3E6">Tag ändern</button><button data-a="entferne" data-v="${x.key}" style="min-height:44px;font-weight:600;font-size:15px;color:var(--rot2)">Entfernen</button></div>`}</div>`).join('') || '<p style="padding:14px 0">In dieser Woche ist kein Lauf geplant.</p>'}
 ${warn ? `<p class="fehl" role="status" style="margin:4px 0 12px">${warn}</p>` : ''}${!vorbei && neuerTag(w) ? `<button class="btn" style="background:#3A3C42;margin-top:8px" data-a="ergaenze" data-v="${w}">Lauf hinzufügen</button>` : ''}${Object.keys(D.laeufe).some((k) => k.startsWith(w + '-') && !D.laeufe[k].status) ? `<button class="btn2" data-a="wocheneu" data-v="${w}">Woche auf Vorschlag zurücksetzen</button>` : ''}</div></div>`;
+};
+
+let entwurf = '';
+S.chatgpt = (arg) => `<div class="seite" style="padding-bottom:40px">${zurueck('plan')}<form id="gptform" style="padding:0 6px" novalidate><h1 style="margin-top:22px">Wochenplan aus ChatGPT</h1><div class="pan" style="padding:18px;margin-top:18px"><b>Nur beim ersten Mal</b><p style="margin:4px 0 14px;font-size:15px;color:#E2E3E6">Schick ChatGPT diese Vorlage in dem Chat, in dem dein Plan entsteht. Danach liefert es die Läufe passend für die App.</p><button type="button" class="btn" style="background:#3A3C42" data-a="vorlage">Vorlage kopieren</button><p class="soft" id="vorl" role="status" style="font-size:15px;margin-top:8px"></p></div><h2 style="margin-top:26px">Jede Woche</h2><p style="margin-top:4px;font-size:15px;color:#E2E3E6">Kopier den Block bei ChatGPT und füg ihn hier ein.</p><button type="button" class="btn" style="margin-top:14px" data-a="einfuegen">Aus Zwischenablage einfügen</button><textarea id="gpt" aria-label="Wochenplan" autocapitalize="none" spellcheck="false" placeholder="LAUF | 2026-12-29 | 5 | Lockerer Lauf | 7:15-7:45 | Ruhig bleiben">${esc(entwurf)}</textarea><p class="fehl" id="fehl" role="alert">${arg || ''}</p><button class="btn" style="background:#3A3C42">Läufe ansehen</button></form></div>`;
+
+S.vorschau = () => {
+  const p = liesPlan(entwurf), wochen = [...new Set(p.gut.map((l) => woche(l.am)))], alt = D; let warn = [];
+  D = pruefe(JSON.parse(JSON.stringify(D))); zuordnung = null; setzePlan(p.gut); zuordnung = null; warn = wochen.map(warnung).filter(Boolean); D = alt; zuordnung = null;
+  return `<div class="seite" style="padding-bottom:40px">${zurueck('chatgpt')}<div style="padding:0 6px"><h1 style="margin-top:22px">Stimmt das so?</h1><p class="soft" style="margin:6px 0 16px">Die offenen Läufe ${wochen.length > 1 ? 'dieser Wochen' : 'dieser Woche'} werden ersetzt. Gelaufenes bleibt.</p>${p.gut.map((l) => `<div class="lauf"><span>${TAGE[wtag(l.am)]}</span><span><b>${esc(l.titel || 'Lauf')}</b><small>${kurz(l.am)}${l.tempo ? `, ${l.tempo} pro km` : ''}${l.notiz ? '<br>' + esc(l.notiz) : ''}</small></span><b>${km(l.km)} km</b></div>`).join('')}${p.ohneDatum ? '<p style="margin-top:12px;font-size:15px;color:#E2E3E6">Im Text stehen nur Wochentage. Prüf bitte, ob die Woche stimmt.</p>' : ''}${p.raus.length || p.ohneKm.length ? `<div class="pan" style="padding:16px 18px;margin-top:14px;font-size:15px"><b>Nicht übernommen</b>${p.raus.map(([l, g]) => `<p style="margin-top:4px;color:#D6D7DA">${TAGE[wtag(l.am)]}, ${kurz(l.am)}, ${km(l.km)} km: ${g}</p>`).join('')}${p.ohneKm.map((z) => `<p style="margin-top:4px;color:#D6D7DA">${esc(z)}: Kilometer fehlen</p>`).join('')}</div>` : ''}${warn.map((x) => `<p class="fehl" role="status">${x}</p>`).join('')}<button class="btn" style="margin-top:18px" data-a="uebernimm">${p.gut.length === 1 ? 'Lauf' : p.gut.length + ' Läufe'} übernehmen</button><button class="btn2" data-a="zurueck" data-v="chatgpt" data-w="">Text ändern</button></div></div>`;
 };
 
 S.anpassen = () => `<div class="seite">${zurueck('plan')}<form id="planform" style="padding:0 6px" novalidate><h1 style="margin-top:22px">Plan anpassen</h1><p class="soft" style="margin-top:6px">Gilt für alle Wochen. Der Testlauf, der Marathon und einzeln geänderte Läufe bleiben, wie sie sind.</p><label for="pmax">Läufe pro Woche</label><select id="pmax">${[[2, 'Höchstens 2'], [3, 'Höchstens 3'], [4, 'Bis zu 4, wie vorgeschlagen']].map(([v, t]) => `<option value="${v}"${D.hoechstens === v ? ' selected' : ''}>${t}</option>`).join('')}</select><label for="pumf">Kilometer</label><select id="pumf">${Object.entries(UMFANG).map(([v, t]) => `<option value="${v}"${D.umfang === +v ? ' selected' : ''}>${t}${v === '100' ? '' : ` (${v} %)`}</option>`).join('')}</select><p style="margin-top:16px;font-size:15px;color:#D6D7DA">Weniger zu laufen ist völlig okay. Für ein Ziel unter vier Stunden hilft es, wenn du die langen Läufe schaffst.</p><p class="fehl" id="fehl" role="alert"></p><button class="btn">Speichern</button></form></div>`;
@@ -289,6 +367,7 @@ let stelle = (history.state && history.state.i) || 0, geladen = false;
 function male(n, a, y) {
   if (!D.dabei && n !== 'code') n = 'start';
   if (n === 'heute') { const fertig = PHASEN.findIndex((p) => woche(heute()) <= p.bis), bis = fertig < 0 ? 5 : fertig; for (let i = D.phasenGesehen + 1; i <= bis; i++) { if (alleLaeufe().some((l) => l.w >= PHASEN[i - 1].von && l.w <= PHASEN[i - 1].bis && l.status === 'fertig')) { n = 'aufstieg'; a = String(i); break; } } }
+  if (n === 'vorschau' && !entwurf) { n = 'plan'; a = ''; }
   if (['lauf', 'los', 'eintragen', 'ausreden', 'urteil'].includes(n) && a !== 'extra' && !finde(a.split('|').pop())) { n = 'heute'; a = ''; }
   sicht = n; wert = a; app.innerHTML = S[n](a); scrollTo(0, y || 0);
   if (n === 'plan' && !y) { const j = document.getElementById('jetzt'); if (j) j.scrollIntoView({ block: 'center' }); }
@@ -314,7 +393,10 @@ function zurueckZu(v, w) { if (stelle > 0) history.back(); else zeig(v, w, true)
 const setz = (key, o) => { D.laeufe[key] = o; if (!Object.keys(o).length) delete D.laeufe[key]; if (D.unterwegs && D.unterwegs.key === key && o.status) D.unterwegs = null; sichern(); };
 function neuerTag(w) { const mo = plus(START, (w - 1) * 7), b = wochenlaeufe(w).map((l) => l.am); return [3, 1, 4, 5, 2, 0, 6].map((i) => plus(mo, i)).find((s) => s >= heute() && !b.includes(s) && s < RENNEN); }
 const T = {
-  mehr: (k, d) => { const l = finde(k); if (!l) return; const neu = Math.min(50, Math.max(1, (Number.isInteger(l.km) ? l.km : d > 0 ? Math.floor(l.km) : Math.ceil(l.km)) + +d)), e = { ...D.laeufe[k] }; if (neu === l.plan && !e.neu) delete e.statt; else e.statt = neu; setz(k, e); const y = scrollY; zeig(sicht, wert); scrollTo(0, y); const b = app.querySelector(`[data-a="mehr"][data-v="${k}"][data-w="${d}"]`); if (b) b.focus({ preventScroll: true }); },
+  mehr: (k, d) => { const l = finde(k); if (!l) return; const neu = Math.min(50, Math.max(1, (Number.isInteger(l.km) ? l.km : d > 0 ? Math.floor(l.km) : Math.ceil(l.km)) + +d)), e = { ...D.laeufe[k] }; if (neu === l.plan && !e.neu && !e.titel) delete e.statt; else e.statt = neu; if (!e.statt) { delete e.titel; delete e.notiz; delete e.tempo; } setz(k, e); const y = scrollY; zeig(sicht, wert); scrollTo(0, y); const b = app.querySelector(`[data-a="mehr"][data-v="${k}"][data-w="${d}"]`); if (b) b.focus({ preventScroll: true }); },
+  vorlage: async () => { const o = document.getElementById('vorl'); try { await navigator.clipboard.writeText(VORLAGE); o.textContent = 'Kopiert. Füg sie jetzt bei ChatGPT ein.'; } catch (e) { document.getElementById('gpt').value = VORLAGE; o.textContent = 'Kopieren hat nicht geklappt. Die Vorlage steht unten im Feld, kopier sie von Hand.'; } },
+  einfuegen: async () => { const f = document.getElementById('gpt'); try { const t = await navigator.clipboard.readText(); if (!t.trim()) throw 0; f.value = t; pruefePlan(); } catch (e) { document.getElementById('fehl').textContent = 'Halte das Feld gedrückt und tippe auf „Einsetzen“.'; f.focus(); } },
+  uebernimm: () => { const p = liesPlan(entwurf); if (!p.gut.length) return; setzePlan(p.gut); entwurf = ''; sichern(); zeig('heute'); },
   entferne: (k) => { setz(k, (D.laeufe[k] || {}).neu ? {} : { weg: true }); const y = scrollY; zeig('woche', k.split('-')[0]); scrollTo(0, y); },
   ergaenze: (w) => { const t = neuerTag(+w); let i = 5; while (i <= 9 && D.laeufe[w + '-' + i]) i++; if (!t || i > 9) return; setz(w + '-' + i, { neu: true, statt: 3, auf: t }); zeig('woche', w); },
   wocheneu: (w) => { for (const k of Object.keys(D.laeufe)) if (k.startsWith(w + '-') && !D.laeufe[k].status) delete D.laeufe[k]; sichern(); zeig('woche', w); },
@@ -324,7 +406,7 @@ const T = {
   dabei: () => { D.dabei = true; sichern(); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); zeig('heute'); },
   hinweisweg: () => { D.hinweisWeg = true; sichern(); zeig('heute'); },
   loslaufen: (k) => { D.unterwegs = { key: k, am: heute() }; sichern(); zeig('los', k, sicht === 'urteil'); },
-  kurz: (k) => { setz(k, { ...D.laeufe[k], statt: 3 }); T.loslaufen(k); },
+  kurz: (k) => { setz(k, { ...D.laeufe[k], statt: 3, tempo: undefined }); T.loslaufen(k); },
   schieb: (k, s) => { setz(k, { ...D.laeufe[k], auf: s }); zeig('heute'); },
   aus: (k) => { const e = { ...D.laeufe[k] }; delete e.km; delete e.sek; delete e.am; e.status = 'aus'; setz(k, e); zeig('heute'); },
   offen: (k) => { const e = { ...D.laeufe[k] }; delete e.status; delete e.km; delete e.sek; delete e.am; setz(k, e); zeig('lauf', k); },
@@ -341,6 +423,7 @@ const T = {
   }
 };
 app.addEventListener('click', (e) => { const b = e.target.closest('[data-a]'); if (b) T[b.dataset.a](b.dataset.v, b.dataset.w); });
+function pruefePlan() { entwurf = document.getElementById('gpt').value; const p = liesPlan(entwurf); if (p.gut.length) { zeig('vorschau'); return; } document.getElementById('fehl').textContent = !entwurf.trim() ? 'Füg zuerst den Plan von ChatGPT ein.' : p.raus.length ? 'Alle Läufe in diesem Text sind vorbei oder schon gelaufen.' : 'Ich finde keine Läufe mit Tag und Kilometern. Schick ChatGPT die Vorlage und kopier den Block noch einmal.'; }
 app.addEventListener('submit', (e) => {
   e.preventDefault(); const f = e.target, $ = (i) => document.getElementById(i), fehl = (t, i) => { $('fehl').textContent = t; if (i) $(i).focus(); };
   if (f.id === 'form') {
@@ -359,6 +442,7 @@ app.addEventListener('submit', (e) => {
     location.href = STRAVA.anmelden(id, sec); return;
   }
   if (f.id === 'codeform') { const c = $('scode').value.trim(); if (!/^[a-z0-9]{10,100}$/i.test(c)) return fehl('Der Code sieht nicht richtig aus.', 'scode'); verbinde(c, ''); return; }
+  if (f.id === 'gptform') { pruefePlan(); return; }
   if (f.id === 'planform') { D.hoechstens = +$('pmax').value; D.umfang = +$('pumf').value; sichern(); zurueckZu('plan', ''); return; }
   if (f.id === 'zielform') { const t = $('fziel').value.trim(), s = t.split(':').length === 2 ? sekunden(t + ':00') : sekunden(t); if (!(s >= 7200 && s <= 28800)) return fehl('Schreib die Zeit so: 3:59:59.', 'fziel'); D.ziel = s; sichern(); zurueckZu('du', ''); }
   if (f.id === 'tageform') { const t = [0, 1, 2, 3].map((i) => +$('t' + i).value); if (new Set(t).size < 4) return fehl('Jeder Lauf braucht einen eigenen Tag.'); D.tage = t; sichern(); zurueckZu('du', ''); }
